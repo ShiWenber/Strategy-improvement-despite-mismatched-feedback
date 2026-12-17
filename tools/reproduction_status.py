@@ -107,11 +107,11 @@ def checkpoint(output):
                                  "total": execution.get("total"), "errors": len(execution.get("errors", []))},
         }
     figures = {}
-    for number in range(1, 9):
-        stem = f"fig{number}"
+    for number in range(1, 8):
+        stem = f"figure{number}"
         formats = {}
-        for extension in ("png", "pdf", "svg"):
-            path = output / "plot" / f"{stem}.{extension}"
+        for extension in (("png", "pdf") if number == 1 else ("png", "pdf", "svg")):
+            path = output / "plot" / "figures" / f"{stem}.{extension}"
             try:
                 formats[extension] = path.is_file()
             except (FileNotFoundError, PermissionError) as exc:
@@ -142,7 +142,7 @@ def checkpoint(output):
         "runner": {"process_id": runner_pid, "alive": pid_alive(runner_pid),
                    "state_updated_at": state.get("updated_at"), "execution": state.get("execution", {})},
         "plot": {"delivery_status": "final" if final_passed and all_files else "partial" if ready else "pending",
-                 "ready_figures": ready, "planned_figures": 8, "figures": figures,
+                 "ready_figures": ready, "planned_figures": 7, "figures": figures,
                  "partial_manifest_status": partial.get("status"),
                  "final_manifest_status": final.get("status"), "final_manifest_passed": final_passed,
                  "all_formats_exist": all_files},

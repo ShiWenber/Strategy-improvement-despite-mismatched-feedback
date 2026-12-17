@@ -53,7 +53,7 @@ def vector(report, stage, arm):
 
 
 def display_models(manifests):
-    """Use recorded model identities before optional environment/default labels."""
+    """Use recorded model identities and disambiguate aliases shared by providers."""
     labels = {}
     for provider, cells in [('DeepSeek', ('deepseek_off', 'deepseek_on')),
                             ('Qwen', ('qwen_off', 'qwen_on'))]:
@@ -65,6 +65,11 @@ def display_models(manifests):
             raise ValueError(provider + ' OFF and ON manifests must use the same model')
         labels[provider] = (next(iter(models)) if models else
                             os.environ.get(provider.upper() + '_MODEL') or DEFAULT_DISPLAY_MODELS[provider])
+    # Provider identity is an experiment factor, not the API model alias.
+    # Identical configured aliases must not collapse the four logical groups.
+    # The underlying model IDs remain recorded in each frozen manifest.
+    if len(set(labels.values())) < len(labels):
+        return {provider: provider for provider in labels}
     return labels
 
 
@@ -226,6 +231,17 @@ def figure2(cross, pairs):
                           Line2D([], [], color='#C1C1C1', lw=.65)],
          ['Raw mean', 'S3 mean', 'Population pair'], 3),
     ])
+    # Tick precision depends on the new sample. Keep the rotated y-label
+    # inside the fixed manuscript canvas without changing the data limits.
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    label_left = axa.yaxis.label.get_window_extent(renderer).x0
+    clearance = fig.bbox.x0 + .015 * fig.bbox.width
+    shift = max(0., (clearance - label_left) / fig.bbox.width)
+    if shift:
+        position = axa.get_position()
+        axa.set_position([position.x0 + shift, position.y0,
+                          position.width - shift, position.height])
     return fig
 
 def figure3(opponents, behavior):

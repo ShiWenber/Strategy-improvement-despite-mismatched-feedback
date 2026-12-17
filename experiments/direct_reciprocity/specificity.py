@@ -1,8 +1,7 @@
-"""Paired report experiment: prompts, generation, selection, holdout and staged execution."""
+"""Freeze and initialize shared populations; provide strategy evaluation kernels."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor, wait, FIRST_COMPLETED
 from dataclasses import asdict, replace
-from functools import partial
 import json
 import os
 from pathlib import Path
@@ -12,7 +11,7 @@ from statistics import mean
 import time
 
 from .records import (read_json, write_json, population_root, require_holdout,
-                      check_manifest, release_holdout, complete, runner_lock)
+                      check_manifest, runner_lock)
 from .core import Config, Policy, evaluate, match, seed_for, versus
 from .baselines import TRAIN
 from .report_assignment import derangement
@@ -20,7 +19,7 @@ from .prompts import build_prompt
 from .run import Generator
 from .specificity_assets import (SCORE_ARMS, experiment_arms, SEEDS, RANKS, panel, probes, diagnostic_block,
                                  probe_specs, generation_arms, information_prompt)
-from .condition_generation import candidate_job, generate_conditions, write_arm_logs
+from .condition_generation import specification, write_arm_logs
 from ..config.load_env import api_environment, require_model
 
 DEFAULT_ROOT = 'results/feedback_specificity_v2'
@@ -74,7 +73,9 @@ def freeze(root, seeds=None, ranks=None, source=None, arms=None):
             jobs.append({'id': f'{cid}-d{draw}-pos{position}', 'context': cid,
                          'seed': seed, 'rank': rank, 'draw': draw, 'position': position, 'arm': arm})
     random.Random(2026091902).shuffle(init_jobs)
-    manifest = {'version': 'specificity-v3', 'provider': 'deepseek', 'model': model,
+    api = specification('', 'deepseek', 'off', model=model)
+    api.pop('prompt')
+    manifest = {'version': 'specificity-v3', 'provider': 'deepseek', 'mode': 'off', 'model': model, 'api': api,
                 'config': asdict(cfg_for(seeds[0])), 'seeds': list(seeds), 'arms': list(arms),
                 'ranks': list(ranks), 'draws': 2, 'init_jobs': init_jobs, 'jobs': jobs,
                 'generation_order': list(order), 'arm_positions': {arm: i for i, arm in enumerate(order)},
@@ -416,7 +417,7 @@ def holdout_job(arg):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('stage', choices=['freeze', 'initialize', 'prepare', 'generate', 'select', 'holdout', 'all'])
+    parser.add_argument('stage', choices=['freeze', 'initialize'])
     parser.add_argument('--output', default=DEFAULT_ROOT)
     parser.add_argument('--workers', type=int, default=12)
     parser.add_argument('--api-workers', type=int, default=8)
@@ -425,16 +426,12 @@ def main():
     parser.add_argument('--ranks', nargs='+', type=int, choices=RANKS, help='Parent ranks to freeze; defaults to 1, 3, 6.')
     parser.add_argument('--source', type=Path, help='Reuse recorded initial populations in place; only candidate generation calls the API.')
     parser.add_argument('--arms', nargs='+', choices=SCORE_ARMS, help='Experiment information conditions; defaults to score accurate mismatched. Accurate and mismatched are required for the paper contrast.')
-    parser.add_argument('--arm', choices=SCORE_ARMS, help='Generate one condition; earlier condition batches must be complete.')
     args = parser.parse_args()
     if min(args.workers, args.api_workers) < 1:
         parser.error('Worker counts must be positive')
-    if args.stage in ('freeze', 'initialize', 'generate', 'all'):
-        os.environ.update(api_environment(args.env_file))
+    os.environ.update(api_environment(args.env_file))
     root = Path(args.output)
     root.mkdir(parents=True, exist_ok=True)
-    if args.arm is not None and args.stage != 'generate':
-        parser.error('--arm belongs to the generate stage')
     if args.stage == 'freeze':
         manifest = freeze(root, args.seeds, args.ranks, args.source, args.arms)
         print(json.dumps({'requests': manifest['requested_calls']['total']}))
@@ -442,41 +439,13 @@ def main():
     if args.seeds is not None or args.ranks is not None or args.source is not None or args.arms is not None:
         parser.error('--seeds, --ranks, --source and --arms belong to the freeze stage')
     manifest = check_manifest(root)
-    if args.stage in ('initialize', 'generate', 'all') and require_model('deepseek') != manifest['model']:
+    if require_model('deepseek') != manifest['model']:
         raise RuntimeError('Request model differs from frozen manifest')
-    phases = ['initialize', 'prepare', 'generate', 'select', 'holdout'] if args.stage == 'all' else [args.stage]
-    with runner_lock(root, args.stage):
-        for phase in phases:
-            check_manifest(root)
-            if phase == 'initialize' and 'initial_source' in manifest:
-                print(json.dumps({'stage': phase, 'reused_initial_requests': len(manifest['init_jobs']), 'new_api_calls': 0}), flush=True)
-            elif phase == 'initialize':
-                pool_run(initial_job, [(str(root), job) for job in manifest['init_jobs']], args.api_workers, root, phase)
-            elif phase == 'prepare':
-                if 'initial_source' not in manifest:
-                    pool_run(prepare_seed, [(str(root), seed) for seed in manifest['seeds']], args.workers, root, phase, True)
-                make_prompts(root, manifest)
-            elif phase == 'generate':
-                make_prompts(root, manifest)
-                generate_conditions(root, manifest, args.api_workers,
-                                    partial(candidate_job, model=manifest['model']), args.arm)
-            elif phase == 'select':
-                for job in manifest['jobs']:
-                    read_json(root / 'candidates' / (job['id'] + '.json'))
-                identities = [('parent', f's{seed}-rank{rank}') for seed in manifest['seeds'] for rank in manifest['ranks']]
-                identities += [('child', job['id']) for job in manifest['jobs']]
-                pool_run(evaluation_job, [(str(root), kind, identity) for kind, identity in identities], args.workers, root, phase, True)
-                seal_selections(root, manifest)
-                write_arm_logs(root, manifest)
-            elif phase == 'holdout':
-                seal_selections(root, manifest)
-                release_holdout(root)
-                pool_run(holdout_job, [(str(root), 'parent', f's{seed}-rank{rank}') for seed in manifest['seeds'] for rank in manifest['ranks']], args.workers, root, 'holdout_parents', True)
-                pool_run(holdout_job, [(str(root), 'child', job['id']) for job in manifest['jobs']], args.workers, root, 'holdout_children', True)
-                write_arm_logs(root, manifest)
-                complete(root, initial=len(manifest['init_jobs']), candidates=len(manifest['jobs']),
-                         contexts=len(manifest['seeds']) * len(manifest['ranks']))
-
+    with runner_lock(root, 'initialize'):
+        if 'initial_source' in manifest:
+            print(json.dumps({'stage': 'initialize', 'reused_initial_requests': len(manifest['init_jobs']), 'new_api_calls': 0}), flush=True)
+        else:
+            pool_run(initial_job, [(str(root), job) for job in manifest['init_jobs']], args.api_workers, root, 'initialize')
 
 
 if __name__ == '__main__':

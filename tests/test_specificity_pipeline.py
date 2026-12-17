@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from experiments.direct_reciprocity import specificity as runner
 from experiments.direct_reciprocity import specificity_analysis as analysis
-from experiments.direct_reciprocity import paired_control
+from experiments.direct_reciprocity import improve, condition_generation
 from experiments.direct_reciprocity.baselines import TRAIN
 from experiments.direct_reciprocity.core import Policy, Config
 from experiments.direct_reciprocity.records import write_json, read_json
@@ -52,9 +52,9 @@ class PipelineTest(unittest.TestCase):
             manifest = runner.freeze(root, seeds=[901], ranks=[1])
             for job in manifest['init_jobs']:
                 write_json(root / 'initial' / (job['id'] + '.json'), {'fallback': 'invalid_generation'})
-            with patch('sys.argv', ['specificity', 'prepare', '--output', str(root)]), \
+            with patch('sys.argv', ['improve', 'prepare', '--provider', 'deepseek', '--mode', 'off', '--output', str(root)]), \
                  patch.object(runner, 'pool_run') as prepare, patch.object(runner, 'make_prompts') as prompts:
-                runner.main()
+                improve.main()
             prepare.assert_called_once()
             prompts.assert_called_once_with(root, manifest)
 
@@ -128,7 +128,7 @@ class PipelineTest(unittest.TestCase):
                 with patch.object(runner, 'make_contexts', side_effect=AssertionError('Already prepared')):
                     self.assertEqual(runner.make_prompts(root, manifest), sealed)
                 for job in manifest['jobs']:
-                    runner.candidate_job((str(root), job))
+                    condition_generation.candidate_job((str(root), job))
                 identities = [('parent', f's{s}-rank1') for s in (901, 902)]
                 identities += [('child', j['id']) for j in manifest['jobs']]
                 for kind, identity in identities:
@@ -156,11 +156,11 @@ class PipelineTest(unittest.TestCase):
                     self.assertEqual(result['selected']['S3/score']['metrics']['default']['mean'], -3)
                     for provider, name in [('deepseek', 'on'), ('qwen', 'qwen3_8/off'), ('qwen', 'qwen3_8/on')]:
                         paired = root / name
-                        prepared = paired_control.prepare(paired, root, provider)
+                        prepared = improve.prepare_paired(paired, root, provider, Path(name).name)
                         self.assertEqual(prepared['arms'], list(SCORE_ARMS))
                         self.assertEqual(prepared['new_calls'], 12)
                         self.assertEqual(prepared['jobs'], manifest['jobs'])
-                        self.assertEqual(paired_control.verify(paired, provider), prepared)
+                        self.assertEqual(improve.verify(paired, provider, Path(name).name), prepared)
                         for job in prepared['jobs']:
                             context = read_json(paired / 'contexts' / (job['context'] + '.json'))
                 self.assertFalse((root / 'REPORT.md').exists())
@@ -171,7 +171,7 @@ class PipelineTest(unittest.TestCase):
                 self.assertEqual(runner.population_root(reused), root.resolve())
                 runner.make_prompts(reused, subset)
                 for job in subset['jobs']:
-                    runner.candidate_job((str(reused), job))
+                    condition_generation.candidate_job((str(reused), job))
                 identities = [('parent', 's901-rank1')] + [('child', j['id']) for j in subset['jobs']]
                 for kind, identity in identities:
                     runner.evaluation_job((str(reused), kind, identity))

@@ -24,7 +24,7 @@ def test_offline_workflow_only_contains_analysis_and_rendering(tmp_path):
     plan = reproduce.commands(tmp_path, tmp_path / "exports", "all")
     modules = {command[2] for _, command in plan}
     assert modules.isdisjoint({reproduce.PREFIX + name for name in
-                              ("specificity", "paired_control", "condition_generation", "run")})
+                              ("specificity", "improve", "condition_generation", "run")})
     assert len(modules) == 14
     assert all("--audit-dir" not in command and "--audit-only" not in command for _, command in plan)
 

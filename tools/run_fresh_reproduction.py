@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 
-from tools.reproduce import ROOT, RUNS, PREFIX, commands, read
+from tools.reproduce import ROOT, RUNS, PREFIX, commands, read, collect_figures
 from experiments.direct_reciprocity.records import write_json
 from experiments.direct_reciprocity.holdout_metrics import (
     audit_deltas, availability, parent_available, setting_available,
@@ -22,15 +22,16 @@ from experiments.direct_reciprocity.holdout_metrics import (
 from experiments.config.load_env import api_environment, require_model
 
 FIGURES = (
-    ("fig2", "fig1", "Paper Figure 2: four configurations, candidate and selected gains"),
-    ("fig3", "fig2", "Paper Figure 3: opponent payoffs and behavior probes"),
-    ("figS2", "fig3", "Paper Figure 4: candidate distributions and S3 selections"),
-    ("figS1", "fig4", "Paper Figure 5: S1/S2/S3 selection comparisons"),
-    ("figS3", "fig5", "Paper Figure 6: fixed-pool policies and selection decomposition"),
-    ("figS6", "fig6", "Paper Figure 7: parent-donor mismatch distances"),
-    ("figS4", "fig7", "Supplementary opponent-family profiles"),
-    ("figS5", "fig8", "Supplementary behavior and recovery probes"),
+    ("figure1", "figure1", "Paper Figure 1: fixed method schematic"),
+    ("fig2", "figure2", "Paper Figure 2: four configurations, candidate and selected gains"),
+    ("fig3", "figure3", "Paper Figure 3: opponent payoffs and behavior probes"),
+    ("figS2", "figure4", "Paper Figure 4: candidate distributions and S3 selections"),
+    ("figS1", "figure5", "Paper Figure 5: S1/S2/S3 selection comparisons"),
+    ("figS3", "figure6", "Paper Figure 6: fixed-pool policies and selection decomposition"),
+    ("figS6", "figure7", "Paper Figure 7: parent-donor mismatch distances"),
 )
+CONFIGURATIONS = tuple(zip(RUNS, ("deepseek", "deepseek", "qwen", "qwen"),
+                           ("off", "on", "off", "on")))
 RAW_FOLDERS = ("requests_initial", "initial", "populations", "contexts", "requests_candidates",
                "candidates", "selection_scores", "holdout", "arm_logs", "attempt_history",
                "evaluation_history")
@@ -175,8 +176,11 @@ class Workflow:
 
     @staticmethod
     def retryable_generation_failure(destination):
-        """Only saved, identified transport failures permit another dispatch round."""
+        """Only confirmed retryable API failures permit another dispatch round."""
         import httpx
+        from experiments.direct_reciprocity.condition_generation import (
+            is_recoverable_billing_error, is_retryable_provider_stream_error,
+        )
 
         try:
             status = read(destination / "EXECUTION_STATUS.json")
@@ -190,6 +194,9 @@ class Workflow:
                 if record.get("status") not in ("valid", "invalid", "api_error"):
                     return False, f"Uncertain or unknown saved request status: {identity}"
             for identity, record in failed.items():
+                if is_recoverable_billing_error(record):
+                    return False, (f"Arrearage: restore account billing and restart the same run; "
+                                   f"the saved rejection will be archived before retrying {identity}")
                 code = record.get("http_status")
                 transient_status = code in (408, 409, 429) or isinstance(code, int) and code >= 500
                 transport = any(
@@ -197,13 +204,18 @@ class Workflow:
                     and isinstance(cls := getattr(httpx, item.get("type", ""), None), type)
                     and issubclass(cls, httpx.TransportError)
                     for item in record.get("exception_chain", []))
-                if not (transient_status or transport):
+                # The OpenAI-compatible streaming endpoint can initially return
+                # HTTP 200, then send an explicit server-error event. Preserve
+                # and retry only this positively identified provider failure.
+                provider_stream = (is_retryable_provider_stream_error(record)
+                                   and (destination / "streams" / (identity + ".jsonl")).is_file())
+                if not (transient_status or transport or provider_stream):
                     return False, f"API failure is not confirmed retryable: {identity}"
             for error in status["errors"]:
                 task = ast.literal_eval(error.get("task", ""))
                 identity = task[1]["id"]
                 if identity not in failed:
-                    return False, f"Generation failed outside a saved API transport error: {identity}"
+                    return False, f"Generation failed outside a saved API error: {identity}"
         except (OSError, ValueError, TypeError, KeyError, IndexError, SyntaxError, AttributeError) as exc:
             return False, f"Cannot verify generation failure: {type(exc).__name__}"
         return True, "All failed tasks have confirmed retryable API records"
@@ -234,6 +246,7 @@ class Workflow:
                                      retry_cooldown_seconds=RETRY_COOLDOWN_SECONDS)
                     self.persist()
                 if not another_round:
+                    print(f"[stop] {name}: {reason}", flush=True)
                     raise
                 print(f"[retry] {name}: round {round_number + 1}/{GENERATION_ROUNDS}, "
                       f"workers={max(1, workers // 2)}, cooldown={RETRY_COOLDOWN_SECONDS}s", flush=True)
@@ -294,51 +307,52 @@ class Workflow:
         manifest = read(off / "manifest.json")
         if manifest_model(manifest) != self.models["deepseek"]:
             raise ValueError("Frozen initialization model differs from requested model")
-        for phase in ("initialize", "prepare", "generate", "select", "holdout"):
-            name = "02_deepseek_off_" + phase
-            if phase == "generate":
-                self.generate(name, "specificity", off, *shared)
-            else:
-                recover = phase == "holdout" and self.holdout_needs_recovery(off, manifest)
-                self.module(name, "specificity", phase, *shared,
-                            "--api-workers", self.args.api_workers, "--workers", self.args.workers,
-                            resume=not recover)
+        self.module("02_deepseek_off_initialize", "specificity", "initialize", *shared,
+                    "--api-workers", self.args.api_workers, "--workers", self.args.workers)
 
-        def followup(run, provider):
+        def configuration(run, provider, mode):
             destination = self.api / "results" / run
-            label = run.replace("/", "_")
-            options = ("--provider", provider, "--output", destination, "--source", off,
+            base = run == RUNS[0]
+            label = "02_deepseek_off" if base else run.replace("/", "_")
+            options = ("--provider", provider, "--mode", mode, "--output", destination,
                        "--env-file", self.env_file)
-            self.module(label + "_prepare", "paired_control", "prepare", *options)
+            if not base:
+                options += ("--source", off)
+            self.module(label + "_prepare", "improve", "prepare", *options,
+                        "--workers", self.args.workers)
             manifest = read(destination / "manifest.json")
-            if manifest["api"]["model"] != self.models[provider]:
-                raise ValueError("Frozen follow-up model differs from requested model")
+            if manifest_model(manifest) != self.models[provider]:
+                raise ValueError("Frozen model differs from requested model")
             protocol = destination / "PROTOCOL.md"
             historical = destination / "HISTORICAL_PROTOCOL.md"
             if protocol.exists() and not historical.exists():
                 shutil.copyfile(protocol, historical)
             protocol.write_text(
-                f"# Fresh paired experiment\n\nModel: `{manifest['api']['model']}`.\n"
-                f"Mode: `{manifest.get('mode', 'on')}`.\n"
+                f"# Fresh paired experiment\n\nLogical provider: `{provider}`.\n"
+                f"API model: `{manifest_model(manifest)}`.\n"
+                f"Mode: `{mode}`.\n"
                 "20 populations, 60 parents, 360 candidate responses across Score, Accurate, Mismatched.\n"
                 "All parents and prompts come from the new DeepSeek OFF run in this reproduction.\n"
                 "S1/S2/S3 selections are sealed before independent H evaluation.\n"
-                "Each request permits up to three transport retries. Generation permits at most four\n"
+                "Each request permits up to three transport, confirmed provider internal-server-error, or incomplete-stream retries. Generation permits at most four\n"
                 "dispatch rounds with fewer workers and at least 60 seconds between failed rounds;\n"
-                "only confirmed transport/status failures are retried. Failed attempts are archived.\n"
+                "only confirmed transient API failures permit another dispatch round. Failed attempts are archived.\n"
+                "An explicit HTTP 400 Arrearage billing rejection stops the run without automatic retry. "
+                "After restoring billing, restart the same run to archive and retry the rejected request.\n"
                 "The frozen manifest records exact API settings. HISTORICAL_PROTOCOL.md is reference only.\n",
                 encoding="utf-8")
-            self.module(label + "_first", "paired_control", "first", *options)
-            self.generate(label + "_generate", "paired_control", destination, *options)
+            if not base:
+                self.module(label + "_first", "improve", "first", *options, "--retry-incomplete-stream")
+            self.generate(label + "_generate", "improve", destination, *options, "--retry-incomplete-stream")
             with self.simulation_lock:
                 for phase in ("select", "holdout"):
                     recover = phase == "holdout" and self.holdout_needs_recovery(destination, manifest)
-                    self.module(label + "_" + phase, "paired_control", phase, *options,
+                    self.module(label + "_" + phase, "improve", phase, *options,
                                 "--workers", self.args.workers, resume=not recover)
 
+        configuration(*CONFIGURATIONS[0])
         with ThreadPoolExecutor(max_workers=3) as executor:
-            pending = [executor.submit(followup, run, provider)
-                       for run, provider in zip(RUNS[1:], ("deepseek", "qwen", "qwen"))]
+            pending = [executor.submit(configuration, *config) for config in CONFIGURATIONS[1:]]
             for future in as_completed(pending):
                 try:
                     future.result()
@@ -407,35 +421,29 @@ class Workflow:
             self.run_command(name, command, "analysis", resume=False)
 
     def plots(self):
-        render = self.plot / "rendered"
+        render = self.plot / "figures"
         for name, command in commands(self.analysis, self.plot, "figures"):
-            command = [str(render) if item == str(self.plot / "figures") else item for item in command]
-            if name == "14_selection":
-                pos = command.index("--figures")
-                command.insert(pos + 2, "4")
             self.run_command(name, command, "plot", resume=False)
-        self.module("16_opponent_supplement", "figures.plot_opponent_profiles", "--input",
-                    self.analysis / "results/figure4_opponent_profiles_20260926/ANALYSIS_reproduct.json",
-                    "--output-dir", render, stage="plot", resume=False)
+        collect_figures(self.plot)
         exports = []
         for source, stem, description in FIGURES:
             files = []
-            for extension in ("png", "pdf", "svg"):
-                path = render / f"{source}.{extension}"
+            for extension in (("png", "pdf") if stem == "figure1" else ("png", "pdf", "svg")):
+                path = render / f"{stem}.{extension}"
                 if not path.is_file() or path.stat().st_size == 0:
                     raise FileNotFoundError(path)
-                target = self.plot / f"{stem}.{extension}"
-                shutil.copyfile(path, target)
-                files.append({"path": target.name})
-            exports.append({"figure": stem, "source_stem": source, "description": description, "files": files})
+                files.append({"path": str(path.relative_to(self.plot))})
+            exports.append({"figure": stem, "source_stem": source, "description": description,
+                            "static_method_schematic": stem == "figure1", "files": files})
         write(self.plot / "FIGURES_MANIFEST.json", {"status": "passed", "models": self.models,
               "created_at": now(), "new_data_only": True, "figures": exports,
-              "excluded": "The original Paper Figure 1 is a static method diagram, not a data plot."})
+              "note": "Figures 2–7 use new data only; Figure 1 is the original fixed method schematic."})
 
     def document(self):
         text = f"""# Full new API reproduction
 
-Models: `{self.models['deepseek']}` and `{self.models['qwen']}`, each with thinking OFF/ON.
+Logical DeepSeek: `{self.models['deepseek']}`; logical Qwen: `{self.models['qwen']}`,
+each with thinking OFF/ON. Logical labels remain distinct even when the API IDs match.
 New API runs read `DEEPSEEK_MODEL` and `QWEN_MODEL` from `--env-file` (default `.env`).
 File settings take precedence over inherited environment settings; missing model
 configuration is an error. Existing API runs must retain their frozen models.
@@ -451,14 +459,14 @@ report the evaluable matched contexts; undefined gains are never set to zero.
   sealed selections and execution logs.
 - `analysis/`: analysis results, CSV/TeX tables and local raw
   input copies needed by the existing analyzers.
-- `plot/fig1.*` through `fig8.*`: all new-data plots in PNG/PDF/SVG.
-  `FIGURES_MANIFEST.json` maps these to the paper and supplementary plots.
+- `plot/figures/figure1.*` through `figure7.*`: all manuscript figures in
+  PNG/PDF (plus SVG for data plots). `plot/FIGURES_MANIFEST.json` documents provenance.
 - `RUN_STATUS.json`: actual stage status; `passed` confirms completion.
 
 The internal `results/qwen3_8` and date-stamped folder names are compatibility
 paths used by the original analysis code. The frozen manifests and request
-records identify the actual models above. No archived responses or figures
-are substituted. The paper's static method schematic is excluded.
+records identify the actual models above. No archived responses or quantitative plots
+are substituted. Figure 1 is the unchanged paper method schematic.
 
 Run or resume from the repository root:
 
@@ -469,8 +477,13 @@ uv run python -m tools.run_fresh_reproduction --output reproduction
 Use `--steps api_call`, `--steps analysis` or `--steps plot` to run one stage.
 Audits run separately with `--steps audit`; their JSON report is printed to stdout
 without changing the running experiment's files or stage status.
-Successful requests are reused on resume. Inspect uncertain requests before
-retrying; transport retries can make the actual attempt count exceed 1,680.
+Successful requests are reused on resume. Confirmed server errors (including
+streaming APIError internal_server_error after HTTP 200) are archived and
+retried within fixed budgets. An explicit HTTP 400 Arrearage billing rejection
+stops the current run. After restoring billing, run the same command again;
+the rejection is archived and the same request retried. Other HTTP 400 errors
+and uncertain requests still require inspection before retrying;
+retry attempts can make the actual attempt count exceed 1,680.
 API generation starts with 12 workers per configuration. Confirmed generation
 failures permit at most four rounds (12, 6, 3, 1 workers), with at least 60
 seconds of cooldown. Follow-up generation can overlap; selection and holdout
@@ -516,6 +529,13 @@ def main():
         raise
     finally:
         workflow.persist()
+        # The report is a derived, read-only description of the run. It must
+        # not change experimental completion or hide an original exception.
+        try:
+            from tools.reproduction_report import write_report
+            print(f"Reproduction report: {write_report(workflow.root)}", flush=True)
+        except Exception as exc:
+            print(f"Could not generate reproduction report: {type(exc).__name__}", file=sys.stderr, flush=True)
 
 
 if __name__ == "__main__":

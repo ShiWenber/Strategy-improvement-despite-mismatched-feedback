@@ -107,6 +107,27 @@ def test_main_figures_accept_changed_outcomes_and_population_counts(tmp_path, mo
     assert_intervals_visible(fig)
 
 
+def test_shared_api_alias_keeps_provider_groups_distinct(tmp_path, monkeypatch):
+    source_fixture(tmp_path, monkeypatch, 3)
+    # Both logical providers really call the same physical model.
+    # Keep their independent treatment groups distinguishable wherever rendered.
+    for directory in ('deepseek_off', 'deepseek_on', 'qwen_off_analysis', 'qwen_on_analysis'):
+        manifest = tmp_path / directory / 'manifest.json'
+        payload = json.loads(manifest.read_text(encoding='utf-8'))
+        payload['api'] = {'model': 'qwen3.7-flash'}
+        manifest.write_text(json.dumps(payload), encoding='utf-8')
+    cross, pairs, _, _ = main.load()
+    assert main.DISPLAY_MODELS == {'DeepSeek': 'DeepSeek', 'Qwen': 'Qwen'}
+    fig = main.figure2(cross, pairs)
+    assert [label.get_text() for label in fig.axes[1].get_yticklabels()] == [
+        'DeepSeek\nOFF', 'DeepSeek\nON', 'Qwen\nOFF', 'Qwen\nON']
+    assert [ax.get_title() for ax in fig.axes[2:6]] == [
+        'DeepSeek\nOFF', 'DeepSeek\nON', 'Qwen\nOFF', 'Qwen\nON']
+    assert {label.get_text() for label in fig.axes[0].texts} >= {'DeepSeek', 'Qwen'}
+    fig.canvas.draw()
+    assert fig.axes[0].yaxis.label.get_window_extent(fig.canvas.get_renderer()).x0 >= fig.bbox.x0
+
+
 def test_paired_heading_updates_when_selection_does_not_improve(tmp_path, monkeypatch):
     source_fixture(tmp_path, monkeypatch, 3)
     cross, pairs, _, _ = main.load()
