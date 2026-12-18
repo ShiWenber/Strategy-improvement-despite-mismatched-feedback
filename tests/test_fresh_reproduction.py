@@ -142,9 +142,9 @@ def test_generation_rounds_reduce_workers_and_keep_failures(tmp_path, monkeypatc
     monkeypatch.setattr(workflow.stop_event, "wait", lambda seconds: cooldowns.append(seconds) or False)
     if failures == 4:
         with pytest.raises(RuntimeError, match="generate failed"):
-            workflow.generate("generate", "paired_control", destination, "--output", destination)
+            workflow.generate("generate", "improve", destination, "--output", destination)
     else:
-        workflow.generate("generate", "paired_control", destination, "--output", destination)
+        workflow.generate("generate", "improve", destination, "--output", destination)
     assert worker_counts == [12, 6, 3, 1]
     assert cooldowns == [60, 60, 60]
     assert len(workflow.state["step_history"]["generate"]) == 3
@@ -171,6 +171,54 @@ def test_generation_retry_accepts_wrapped_httpx_transport_error(tmp_path):
     assert Workflow.retryable_generation_failure(tmp_path)[0]
 
 
+def test_billing_rejection_never_triggers_automatic_generation_round(tmp_path, capsys):
+    workflow = Workflow(arguments(tmp_path))
+    destination = workflow.api / "results/offline"
+    save_generation_error(destination, code=400)
+    path = destination / "requests_candidates/retry.json"
+    record = records.read_json(path)
+    record.update(error_type="BadRequestError",
+                  provider_error={"type": "Arrearage", "code": "Arrearage"})
+    records.write_json(path, record)
+    original = path.read_bytes()
+    with patch.object(fresh.subprocess, "run", return_value=SimpleNamespace(returncode=1)) as execute:
+        with patch.object(workflow.stop_event, "wait") as cooldown:
+            with pytest.raises(RuntimeError, match="generate failed"):
+                workflow.generate("generate", "improve", destination)
+    execute.assert_called_once()
+    cooldown.assert_not_called()
+    entry = workflow.state["steps"]["generate"]
+    assert entry["automatic_retry"] is False and entry["generation_round"] == 1
+    assert "Arrearage" in entry["retry_reason"] and "restart" in entry["retry_reason"]
+    assert "Arrearage" in capsys.readouterr().out
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("kind,expected", [
+    ("internal_server_error", True),
+    ("missing_stream", False),
+    ("arrearage", False),
+    ("bad_provenance", False),
+])
+def test_generation_retry_recognizes_explicit_http200_stream_server_error(tmp_path, kind, expected):
+    save_generation_error(tmp_path, code=None)
+    path = tmp_path / "requests_candidates/retry.json"
+    record = records.read_json(path)
+    code = "Arrearage" if kind == "arrearage" else "internal_server_error"
+    record.update(error_type="APIError",
+                  response_metadata={"http_status": 200},
+                  provider_error={"code": code, "type": code,
+                                  "message": "Inference engine abort: STOP_ENGINE_ERROR"},
+                  exception_chain=[{"module": "builtins" if kind == "bad_provenance" else "openai",
+                                    "type": "APIError"}])
+    records.write_json(path, record)
+    if kind != "missing_stream":
+        stream = tmp_path / "streams/retry.jsonl"
+        stream.parent.mkdir()
+        stream.write_text('{"choices":[]}\n', encoding="utf-8")
+    assert Workflow.retryable_generation_failure(tmp_path)[0] is expected
+
+
 @pytest.mark.parametrize("case", ["400", "unknown_type", "requested", "received", "wrong_stage", "missing_task", "no_failure"])
 def test_generation_retry_rejects_uncertain_or_unrelated_failure(tmp_path, case):
     save_generation_error(tmp_path)
@@ -195,7 +243,7 @@ def test_command_launch_failure_keeps_accurate_status_and_does_not_retry(tmp_pat
     with patch.object(fresh.subprocess, "run", side_effect=OSError("offline launch failure")) as execute:
         with patch.object(workflow.stop_event, "wait") as cooldown:
             with pytest.raises(OSError, match="launch failure"):
-                workflow.generate("generate", "paired_control", destination)
+                workflow.generate("generate", "improve", destination)
     assert execute.call_count == 1
     cooldown.assert_not_called()
     entry = workflow.state["steps"]["generate"]
@@ -208,7 +256,7 @@ def test_completed_generation_resumes_without_dispatch_or_changing_original_meta
     previous = {"status": "passed", "api_workers": 80, "attempt": 1, "command": ["old invocation"]}
     workflow.state["steps"]["generate"] = previous.copy()
     with patch.object(fresh.subprocess, "run") as execute:
-        workflow.generate("generate", "paired_control", workflow.api / "results/offline")
+        workflow.generate("generate", "improve", workflow.api / "results/offline")
     execute.assert_not_called()
     assert workflow.state["steps"]["generate"] == previous
     assert not (workflow.api / "logs/generation_history").exists()
@@ -238,7 +286,7 @@ def test_followup_generation_overlaps_but_simulation_is_serial(tmp_path, monkeyp
     def module(name, module_name, phase, *options, **kwargs):
         with lock:
             calls.append((name, module_name, phase, options, kwargs))
-        if module_name == "paired_control" and phase in ("select", "holdout"):
+        if module_name == "improve" and phase in ("select", "holdout"):
             with lock:
                 simulating.append(name)
                 assert len(simulating) == 1
@@ -254,6 +302,14 @@ def test_followup_generation_overlaps_but_simulation_is_serial(tmp_path, monkeyp
     audit.assert_not_called()
     assert len(generating) == 3
     assert all(phase != "all" for _, _, phase, _, _ in calls)
+    assert all(module == "improve" for _, module, phase, _, _ in calls
+               if phase in ("prepare", "first", "select", "holdout"))
+    for run, provider, mode in fresh.CONFIGURATIONS:
+        label = "02_deepseek_off" if run == fresh.RUNS[0] else run.replace("/", "_")
+        prepare = next(options for name, _, phase, options, _ in calls
+                       if name == label + "_prepare")
+        assert prepare[prepare.index("--provider") + 1] == provider
+        assert prepare[prepare.index("--mode") + 1] == mode
     holdout = next(row for row in calls if row[0] == "02_deepseek_off_holdout")
     assert holdout[4]["resume"] is False
     for run in fresh.RUNS[1:]:
@@ -315,16 +371,15 @@ def test_holdout_validation_rejects_unrecovered_or_misrepresented_data(tmp_path,
         assert Workflow.holdout_needs_recovery(tmp_path, manifest)
 
 
-def test_plot_plan_collects_all_eight_new_data_figures_in_three_formats(tmp_path, monkeypatch):
+def test_plot_plan_collects_all_seven_manuscript_figures(tmp_path, monkeypatch):
     """Exercise the real command plan/collector without running models or renderers."""
     workflow = Workflow(arguments(tmp_path))
     commands = []
     sources = {
         "12_main_figures": ("fig2", "fig3"),
         "13_candidate_distribution": ("figS2",),
-        "14_selection": ("figS1", "figS5", "figS3"),
+        "14_selection": ("figS1", "figS3"),
         "15_distance_figure": ("figS6",),
-        "16_opponent_supplement": ("figS4",),
     }
     data_arguments = ("--work", "--cross-model", "--deepseek-off", "--deepseek-on",
                       "--qwen-off-manifest", "--qwen-off-analysis", "--qwen-on-manifest",
@@ -335,7 +390,7 @@ def test_plot_plan_collects_all_eight_new_data_figures_in_three_formats(tmp_path
         commands.append(name)
         assert stage == "plot" and resume is False
         output = Path(command[command.index("--output-dir") + 1])
-        assert output == workflow.plot / "rendered"
+        assert output == workflow.plot / "figures"
         assert "--audit-dir" not in command
         for flag in data_arguments:
             if flag in command:
@@ -344,7 +399,7 @@ def test_plot_plan_collects_all_eight_new_data_figures_in_three_formats(tmp_path
             index = command.index("--inputs")
             assert all(Path(path).is_relative_to(workflow.analysis) for path in command[index + 1:index + 3])
         if name == "14_selection":
-            assert command[command.index("--figures") + 1:command.index("--output-dir")] == ["3", "4", "5"]
+            assert command[command.index("--figures") + 1:command.index("--output-dir")] == ["3", "5"]
         output.mkdir(parents=True, exist_ok=True)
         for stem in sources[name]:
             for extension in ("png", "pdf", "svg"):
@@ -356,10 +411,21 @@ def test_plot_plan_collects_all_eight_new_data_figures_in_three_formats(tmp_path
     report = records.read_json(workflow.plot / "FIGURES_MANIFEST.json")
     assert report["status"] == "passed" and report["new_data_only"] is True
     assert report["models"] == workflow.models
-    assert [row["figure"] for row in report["figures"]] == [f"fig{i}" for i in range(1, 9)]
-    assert sum(len(row["files"]) for row in report["figures"]) == 24
+    assert [row["figure"] for row in report["figures"]] == [f"figure{i}" for i in range(1, 8)]
+    assert sum(len(row["files"]) for row in report["figures"]) == 20
+    assert report["figures"][0]["static_method_schematic"]
     assert not (workflow.analysis / "VALIDATION.json").exists()
     assert not (workflow.plot / "audit").exists()
     for source, target, _ in fresh.FIGURES:
-        for extension in ("png", "pdf", "svg"):
-            assert (workflow.plot / f"{target}.{extension}").read_bytes() == f"new-data-{source}-{extension}".encode()
+        if target == "figure1":
+            for extension in ("png", "pdf"):
+                assert (workflow.plot / "figures" / f"{target}.{extension}").read_bytes() == (
+                    fresh.ROOT / "assets/paper" / f"figure1.{extension}").read_bytes()
+        else:
+            for extension in ("png", "pdf", "svg"):
+                assert (workflow.plot / "figures" / f"{target}.{extension}").read_bytes() == f"new-data-{source}-{extension}".encode()
+    from tools.reproduction_status import checkpoint
+    snapshot = checkpoint(workflow.root)
+    assert snapshot["plot"]["planned_figures"] == 7
+    assert snapshot["final_figures_exist"]
+    assert snapshot["plot"]["ready_figures"] == [f"figure{i}" for i in range(1, 8)]

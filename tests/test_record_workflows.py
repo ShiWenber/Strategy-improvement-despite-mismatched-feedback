@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
-from experiments.direct_reciprocity import records, specificity, paired_control
+from experiments.direct_reciprocity import records, specificity, improve
 from experiments.direct_reciprocity.specificity_assets import ARMS, SCORE_ARMS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,12 +28,14 @@ def test_experiments_are_self_contained_with_one_native_entry_point():
                 assert not any(alias.name.startswith('tools') for alias in node.names), path
     assert {p.name for p in (ROOT / 'tools').rglob('*.py')} == {
         '__init__.py', 'render_report.py', 'reproduce.py', 'freeze_paper_snapshot.py',
-        'package_reproduction.py', 'package_submission.py', 'run_fresh_reproduction.py',
-        'reproduction_status.py'}
-    assert {p.name for p in (ROOT / 'tools').rglob('*.sh')} >= {'generate_api.sh', 'plot.sh'}
+        'package_reproduction.py', 'run_fresh_reproduction.py', 'reproduction_status.py', 'reproduction_report.py',
+        'check_archive_migration.py', 'migrate_archive.py'}
+    assert not (ROOT / 'tools/generate_api.sh').exists()
+    assert not (ROOT / 'tools/plot.sh').exists()
     assert not (ROOT / 'experiments/direct_reciprocity/generate_api.sh').exists()
     assert not (ROOT / 'experiments/direct_reciprocity/plot.sh').exists()
     assert specificity.initial_job.__module__ == specificity.main.__module__
+    assert not (ROOT / 'experiments/direct_reciprocity/paired_control.py').exists()
 
 
 def test_exclusive_requests_resume_only_matching_finished_responses(tmp_path):
@@ -87,13 +89,13 @@ def test_paired_holdouts_use_parent_data_instead_of_source_path_identity(tmp_pat
     parent_result = {'id': cid, 'measured': {'default': {'score': 3.}}}
     records.write_json(source / 'holdout' / (cid + '.json'), parent_result)
     manifest = {'jobs': [{'context': cid}]}
-    with patch.object(paired_control, 'seal_selections') as selected:
+    with patch.object(specificity, 'seal_selections') as selected:
         if difference:
             with pytest.raises(RuntimeError, match='Source parent differs'):
-                paired_control.release_parents(root, source, manifest)
+                improve.release_parents(root, source, manifest)
             assert not (root / 'H_RELEASED.json').exists()
         else:
-            paired_control.release_parents(root, source, manifest)
+            improve.release_parents(root, source, manifest)
             assert records.read_json(root / 'holdout' / (cid + '.json')) == parent_result
             records.require_holdout(root)
         selected.assert_called_once_with(root, manifest)
@@ -111,40 +113,84 @@ def test_paired_cli_reuses_frozen_inputs_and_dispatches_existing_kernels(tmp_pat
     records.write_json(source / 'populations/s901.json', {'fixture': True})
     records.write_json(source / 'selection_scores' / (cid + '.json'), {'fixture': True})
     output = tmp_path / 'qwen3_8' / mode if provider == 'qwen' else tmp_path / 'thinking'
-    original_settings = paired_control.settings
-    def settings_without_protocol(provider, root, **kwargs):
-        selected_mode, _, api, version = original_settings(provider, root, **kwargs)
+    original_settings = improve.paired_settings
+    def settings_without_protocol(provider, mode, **kwargs):
+        selected_mode, _, api, version = original_settings(provider, mode, **kwargs)
         return selected_mode, tmp_path / 'absent-protocol.md', api, version
-    monkeypatch.setattr(paired_control, 'settings', settings_without_protocol)
-    frozen = paired_control.prepare(output, source, provider)
+    monkeypatch.setattr(improve, 'paired_settings', settings_without_protocol)
+    frozen = improve.prepare_paired(output, source, provider, mode)
     assert not (output / 'PROTOCOL.md').exists()
     assert frozen['new_calls'] == 2 * len(arms) and frozen['reused_initial_calls'] == 12
     first_arm = 'score' if 'score' in arms else 'accurate'
     assert frozen['generation_order'][0] == first_arm
     assert frozen['jobs'][0]['arm'] == first_arm
-    assert paired_control.prepare(output, source, provider) == frozen
+    assert improve.prepare_paired(output, source, provider, mode) == frozen
     env_file = tmp_path / '.env'
     env_file.write_text('DEEPSEEK_MODEL=offline-deepseek\nQWEN_MODEL=offline-qwen\n', encoding='utf-8')
-    args = ['paired_control', 'first', '--provider', provider, '--output', str(output), '--source', str(source),
+    args = ['improve', 'first', '--provider', provider, '--mode', mode, '--output', str(output), '--source', str(source),
             '--env-file', str(env_file)]
     monkeypatch.setattr(sys, 'argv', args)
-    with patch.object(paired_control, 'candidate_job') as generated:
+    with patch.object(improve, 'candidate_job') as generated:
         monkeypatch.setattr(sys, 'argv', args + ['--arm', 'mismatched'])
         with pytest.raises(RuntimeError, match='Complete ' + first_arm):
-            paired_control.main()
+            improve.main()
         generated.assert_not_called()
     monkeypatch.setattr(sys, 'argv', args)
-    with patch.object(paired_control, 'candidate_job', return_value={'id': frozen['jobs'][0]['id']}) as generated:
-        paired_control.main()
+    with patch.object(improve, 'candidate_job', return_value={'id': frozen['jobs'][0]['id']}) as generated:
+        improve.main()
         generated.assert_called_once_with((str(output), frozen['jobs'][0]), provider=provider, mode=mode,
                                           model=frozen['api']['model'])
     assert not (output / 'FIRST_REQUEST_CHECK.json').exists()
     args[1] = 'generate'
     monkeypatch.setattr(sys, 'argv', args)
-    with patch.object(paired_control, 'generate_conditions') as generated:
-        paired_control.main()
+    with patch.object(improve, 'generate_conditions') as generated:
+        improve.main()
         generated.assert_called_once()
     copied = output / 'contexts' / (cid + '.json')
     copied.write_text('{}')
-    assert paired_control.verify(output, provider)['reused_initial_calls'] == 12
-    assert paired_control.prepare(output, tmp_path / 'moved-source', provider) == frozen
+    assert improve.verify(output, provider, mode)['reused_initial_calls'] == 12
+    assert improve.prepare_paired(output, tmp_path / 'moved-source', provider, mode) == frozen
+
+
+@pytest.mark.parametrize('provider,mode', [('deepseek', 'off'), ('deepseek', 'on'), ('qwen', 'off'), ('qwen', 'on')])
+def test_unified_improvement_cli_works_with_explicit_mode_at_arbitrary_destination(tmp_path, monkeypatch, provider, mode):
+    source = tmp_path / 'initial-owner'
+    original = specificity.freeze(source, seeds=[901], ranks=[1], arms=SCORE_ARMS)
+    cid = 's901-rank1'
+    records.write_json(source / 'contexts' / (cid + '.json'),
+                       {'seed': 901, 'parent': {'name': 'fixture'}, 'prompts': {a: a for a in SCORE_ARMS}})
+    records.write_json(source / 'populations/s901.json', {'fixture': True})
+    records.write_json(source / 'selection_scores' / (cid + '.json'), {'fixture': True})
+    records.write_json(source / 'PROMPTS_SEALED.json', {'sealed_at': 1})
+    owner = (provider, mode) == ('deepseek', 'off')
+    output = source if owner else tmp_path / 'arbitrary-destination'
+    env_file = tmp_path / '.env'
+    env_file.write_text('DEEPSEEK_MODEL=offline-deepseek\nQWEN_MODEL=offline-qwen\n', encoding='utf-8')
+    options = ['--provider', provider, '--mode', mode, '--output', str(output), '--env-file', str(env_file)]
+    if not owner:
+        options += ['--source', str(source)]
+        improve.main(['prepare', *options])
+    frozen = records.read_json(output / 'manifest.json')
+    assert frozen['jobs'] == original['jobs']
+    assert frozen['provider'] == provider and frozen['mode'] == mode
+    with patch.object(improve, 'candidate_job', return_value={'id': frozen['jobs'][0]['id']}) as generated:
+        improve.main(['first', *options])
+        generated.assert_called_once_with((str(output), frozen['jobs'][0]), provider=provider, mode=mode,
+                                          model=frozen['api']['model'])
+    with patch.object(improve, 'candidate_job', return_value={'id': frozen['jobs'][0]['id']}) as generated:
+        improve.main(['first', '--retry-incomplete-stream', *options])
+        generated.assert_called_once_with((str(output), frozen['jobs'][0]), provider=provider, mode=mode,
+                                          model=frozen['api']['model'], retry_incomplete_stream=True)
+    with patch.object(improve, 'generate_conditions') as generated:
+        improve.main(['generate', *options])
+        generated.assert_called_once()
+    with pytest.raises(RuntimeError, match='identity changed'):
+        improve.verify(output, provider, 'off' if mode == 'on' else 'on', check_model=False)
+
+
+@pytest.mark.parametrize('stage', ['prepare', 'generate', 'select', 'holdout', 'all'])
+def test_initialization_cli_rejects_obsolete_improvement_stages(monkeypatch, stage):
+    monkeypatch.setattr(sys, 'argv', ['specificity', stage])
+    with pytest.raises(SystemExit) as failure:
+        specificity.main()
+    assert failure.value.code == 2

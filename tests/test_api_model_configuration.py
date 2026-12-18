@@ -3,12 +3,14 @@ from argparse import Namespace
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
+import httpx
 import openai
 import pytest
 
 from experiments.config import load_env
-from experiments.direct_reciprocity import paired_control, specificity
+from experiments.direct_reciprocity import improve, specificity
 from experiments.direct_reciprocity.records import read_json, write_json
 from tools import run_fresh_reproduction as fresh
 
@@ -216,15 +218,15 @@ def test_paired_api_resume_rejects_environment_model_change_without_rewriting_ma
     name = provider.upper() + '_MODEL'
     monkeypatch.setenv(name, 'frozen-' + provider + '-fixture')
     output = tmp_path / 'qwen3_8' / mode if provider == 'qwen' else tmp_path / 'thinking'
-    actual_mode, _, api, version = paired_control.settings(provider, output)
+    actual_mode, _, api, version = improve.paired_settings(provider, mode)
     manifest = {'api': api, 'version': version, 'mode': actual_mode}
     write_json(output / 'manifest.json', manifest)
     before = (output / 'manifest.json').read_bytes()
     monkeypatch.setenv(name, 'changed-' + provider + '-fixture')
     with pytest.raises((ValueError, RuntimeError), match='[Cc]hang|[Mm]odel|identity|configuration'):
-        paired_control.verify(output, provider)
+        improve.verify(output, provider, mode)
     assert (output / 'manifest.json').read_bytes() == before
-    assert paired_control.verify(output, provider, check_model=False) == manifest
+    assert improve.verify(output, provider, mode, check_model=False) == manifest
 
 
 def test_standalone_api_audit_resolves_custom_models_from_manifests_without_writes(tmp_path, monkeypatch):
@@ -253,3 +255,123 @@ def test_standalone_api_audit_resolves_custom_models_from_manifests_without_writ
     assert report['status'] == 'passed' and report['new_responses'] == 1680
     assert [row['model'] for row in report['runs']] == [models['deepseek']] * 2 + [models['qwen']] * 2
     assert {p.relative_to(api): p.read_bytes() for p in api.rglob('*.json')} == before
+
+
+def reject_request(code='Arrearage'):
+    return openai.BadRequestError('fixture error',
+        response=httpx.Response(400, request=httpx.Request('POST', 'https://offline.invalid')),
+        body={'error': {'type': code, 'code': code, 'message': 'fixture-secret payment rejection'}})
+
+
+def mock_nonstream_requests(monkeypatch, outcomes):
+    """Exercise SDK-shaped errors and responses without constructing a network client."""
+    from experiments.direct_reciprocity import run as generic_run
+
+    calls = []
+    pending = iter(outcomes)
+
+    class Client:
+        def __init__(self, **kwargs):
+            assert kwargs['max_retries'] == 0
+            self.api_key = kwargs['api_key']
+            self.chat = self.completions = self
+
+        def create(self, **kwargs):
+            calls.append(kwargs)
+            outcome = next(pending)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return SimpleNamespace(id='offline-response', model='fixture-model', usage=None,
+                choices=[SimpleNamespace(message=SimpleNamespace(content=outcome), finish_reason='stop')])
+
+    monkeypatch.setattr(openai, 'OpenAI', Client)
+    monkeypatch.setattr(generic_run, 'get_api_key', lambda provider: 'fixture-secret')
+    monkeypatch.setattr(generic_run, 'get_base_url', lambda provider: 'https://offline.invalid')
+    monkeypatch.delenv('DIRECT_RECIPROCITY_API_DIRECT', raising=False)
+    return generic_run.Generator, calls
+
+
+@pytest.mark.parametrize('folder', ['requests_initial', 'requests_candidates'])
+def test_nonstream_billing_resume_archives_rejection_preserves_success_and_reuses_result(tmp_path, monkeypatch, folder):
+    from experiments.direct_reciprocity.core import Config
+
+    code = "def strategy(history, rng):\n    return 'C'\n"
+    Generator, calls = mock_nonstream_requests(monkeypatch, [code, reject_request(), code])
+    directory = tmp_path / folder
+    path = directory / 'blocked.json'
+    success_path = directory / 'success.json'
+    cfg = Config(rounds=5)
+    first = Generator(directory, 'deepseek', 'fixture-model', 1)
+    assert first.generate('success', 'success prompt', cfg) is not None
+    success = success_path.read_bytes()
+    with pytest.raises(RuntimeError, match='Arrearage'):
+        first.generate('blocked', 'frozen prompt', cfg)
+    failed = path.read_bytes()
+    failure = read_json(path)
+    assert len(calls) == 2 and failure['status'] == 'api_error' and failure['http_status'] == 400
+    assert failure['provider_error']['type'] == failure['provider_error']['code'] == 'Arrearage'
+    assert failure['finished_at'] >= failure['started_at']
+    assert b'fixture-secret' not in failed
+    assert not (tmp_path / 'attempt_history').exists()
+
+    restarted = Generator(directory, 'deepseek', 'fixture-model', 1)
+    policy = restarted.generate('blocked', 'frozen prompt', cfg)
+    assert policy is not None and read_json(path)['status'] == 'valid'
+    archive, = (tmp_path / 'attempt_history').glob('*/' + folder + '/blocked.json')
+    assert archive.read_bytes() == failed and success_path.read_bytes() == success
+    assert restarted.generate('blocked', 'frozen prompt', cfg) == policy
+    assert len(calls) == 3 and calls[1] == calls[2]
+
+
+def test_nonstream_persistent_billing_rejection_stops_each_invocation(tmp_path, monkeypatch):
+    from experiments.direct_reciprocity.core import Config
+
+    Generator, calls = mock_nonstream_requests(monkeypatch, [reject_request(), reject_request()])
+    directory = tmp_path / 'requests_initial'
+    path = directory / 'blocked.json'
+    for run_number in range(2):
+        generator = Generator(directory, 'deepseek', 'fixture-model', 1)
+        with pytest.raises(RuntimeError, match='Arrearage'):
+            generator.generate('blocked', 'frozen prompt', Config(rounds=5))
+        assert len(calls) == run_number + 1
+        assert read_json(path)['status'] == 'api_error'
+        assert len(list((tmp_path / 'attempt_history').glob('*/requests_initial/blocked.json'))) == run_number
+
+
+def test_nonstream_other_bad_request_and_uncertain_outcomes_are_not_retried(tmp_path, monkeypatch):
+    from experiments.direct_reciprocity.core import Config
+
+    Generator, calls = mock_nonstream_requests(monkeypatch, [reject_request('InvalidParameter')])
+    directory = tmp_path / 'requests_initial'
+    path = directory / 'blocked.json'
+    cfg = Config(rounds=5)
+    with pytest.raises(RuntimeError, match='BadRequestError'):
+        Generator(directory, 'deepseek', 'fixture-model', 1).generate('blocked', 'frozen prompt', cfg)
+    failure = path.read_bytes()
+    with pytest.raises(RuntimeError, match='Uncertain or failed saved request'):
+        Generator(directory, 'deepseek', 'fixture-model', 1).generate('blocked', 'frozen prompt', cfg)
+    assert path.read_bytes() == failure
+    saved = read_json(path)
+    for status in ('requested', 'api_error'):
+        # Older or uncertain records cannot be upgraded to a known billing failure.
+        write_json(path, {**saved, 'status': status, 'provider_error': None})
+        previous = path.read_bytes()
+        with pytest.raises(RuntimeError, match='Uncertain or failed saved request'):
+            Generator(directory, 'deepseek', 'fixture-model', 1).generate('blocked', 'frozen prompt', cfg)
+        assert path.read_bytes() == previous
+    assert len(calls) == 1 and not (tmp_path / 'attempt_history').exists()
+
+
+def test_nonstream_billing_resume_requires_same_request_specification(tmp_path, monkeypatch):
+    from experiments.direct_reciprocity.core import Config
+
+    Generator, calls = mock_nonstream_requests(monkeypatch, [reject_request()])
+    directory = tmp_path / 'requests_initial'
+    path = directory / 'blocked.json'
+    cfg = Config(rounds=5)
+    with pytest.raises(RuntimeError, match='Arrearage'):
+        Generator(directory, 'deepseek', 'fixture-model', 1).generate('blocked', 'frozen prompt', cfg)
+    previous = path.read_bytes()
+    with pytest.raises(RuntimeError, match='request configuration differs'):
+        Generator(directory, 'deepseek', 'fixture-model', 1).generate('blocked', 'different prompt', cfg)
+    assert len(calls) == 1 and path.read_bytes() == previous and not (tmp_path / 'attempt_history').exists()

@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from experiments.direct_reciprocity import condition_generation as generation
-from experiments.direct_reciprocity import paired_control, qwen_analysis, thinking_control_analysis
+from experiments.direct_reciprocity import improve, qwen_analysis, thinking_control_analysis
 from experiments.direct_reciprocity.figures import plot_results_three_figures as plots
 from experiments.direct_reciprocity.records import write_json
 
@@ -38,12 +38,12 @@ def test_explicit_blank_model_does_not_fall_back_to_environment(monkeypatch, mod
 
 def test_paired_manifest_version_tracks_requested_qwen_model(monkeypatch):
     monkeypatch.setenv('QWEN_MODEL', 'qwen3.7-flash')
-    mode, _, api, version = paired_control.settings('qwen', Path('reproduction/qwen3_8/off'))
+    mode, _, api, version = improve.paired_settings('qwen', 'off')
     assert (mode, api['model'], version) == ('off', 'qwen3.7-flash', 'qwen3.7-flash-v2')
     monkeypatch.setenv('QWEN_MODEL', 'another-qwen-fixture')
-    assert paired_control.settings('qwen', Path('results/qwen3_8/on'))[-1] == 'another-qwen-fixture-v2'
+    assert improve.paired_settings('qwen', 'on')[-1] == 'another-qwen-fixture-v2'
     monkeypatch.setenv('DEEPSEEK_MODEL', 'configured-deepseek-fixture')
-    _, _, api, version = paired_control.settings('deepseek', Path('reproduction/thinking'))
+    _, _, api, version = improve.paired_settings('deepseek', 'on')
     assert api['model'] == 'configured-deepseek-fixture' and version == 'thinking-384k-v2'
 
 
@@ -132,3 +132,14 @@ def test_plot_labels_use_recorded_models_before_environment(monkeypatch):
     monkeypatch.delenv('QWEN_MODEL')
     monkeypatch.delenv('DEEPSEEK_MODEL')
     assert plots.display_models(missing) == plots.DEFAULT_DISPLAY_MODELS
+
+
+@pytest.mark.parametrize('provider', ['deepseek', 'qwen'])
+@pytest.mark.parametrize('mode', ['off', 'on'])
+def test_qwen_physical_backend_uses_native_qwen_settings_but_keeps_logical_provider(provider, mode):
+    spec = generation.specification('fixture', provider, mode, model='qwen3.7-flash')
+    assert spec['provider'] == provider
+    assert spec['model'] == 'qwen3.7-flash'
+    assert spec['extra_body'] == {'enable_thinking': mode == 'on'}
+    assert spec['max_tokens'] == generation.TOKEN_LIMITS['qwen', mode]
+    assert spec['stream'] is True

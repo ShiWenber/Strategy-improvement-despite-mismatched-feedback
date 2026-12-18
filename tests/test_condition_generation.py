@@ -255,3 +255,33 @@ def test_shared_settings_preserve_all_archived_request_records(relative, provide
         saved = json.loads(path.read_text(encoding='utf-8-sig'))
         spec = generation.specification(saved['prompt'], provider, mode, model=saved['model'])
         assert all(saved[key] == value for key, value in spec.items())
+
+
+def test_initialization_uses_physical_qwen_off_settings_with_logical_deepseek_credentials(tmp_path, monkeypatch):
+    import openai
+    from experiments.config import load_env
+    sent, keys = [], []
+    code = "def strategy(history, rng):\n    return 'C'\n"
+
+    class Client:
+        def __init__(self, **kwargs):
+            self.chat = self.completions = self
+
+        def create(self, **kwargs):
+            sent.append(kwargs)
+            return SimpleNamespace(id='fixture', model='qwen3.7-flash', usage=None,
+                                   choices=[SimpleNamespace(message=SimpleNamespace(content=code), finish_reason='stop')])
+
+    def key(provider):
+        keys.append(provider)
+        return 'offline-secret'
+
+    monkeypatch.setattr(openai, 'OpenAI', Client)
+    monkeypatch.setattr(run, 'get_api_key', key)
+    monkeypatch.setattr(run, 'get_base_url', lambda provider: 'https://offline.invalid')
+    monkeypatch.delenv('DIRECT_RECIPROCITY_API_DIRECT', raising=False)
+    generator = run.Generator(tmp_path, 'deepseek', 'qwen3.7-flash', 1)
+    assert generator.generate('initial-fixture', 'fixture prompt', Config(rounds=5)) is not None
+    assert keys == ['deepseek']
+    assert sent[0]['extra_body'] == {'enable_thinking': False}
+    assert read_json(tmp_path / 'initial-fixture.json')['provider'] == 'deepseek'

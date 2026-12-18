@@ -54,18 +54,45 @@ class Generator:
 
     def generate(self, request_id, prompt, cfg):
         path = self.directory/(request_id+'.json')
-        specification = {'prompt':prompt,'provider':self.provider,'model':self.model,
-                         'temperature':self.temperature, 'max_tokens':6000,
-                         'extra_body':{'thinking':{'type':'disabled'}} if self.provider=='deepseek' else {}}
-        record=cached_request(path,specification)
-        if record is None:
+        # The logical provider can point to a different physical model.
+        # Initialization uses the same native OFF setting as candidate generation,
+        # but remains a non-streaming request for backward-compatible records.
+        from .condition_generation import (_archive_failed_request, is_recoverable_billing_error,
+                                           provider_failure_metadata, transport_diagnostics,
+                                           specification as request_specification)
+        if self.provider in ('deepseek', 'qwen'):
+            specification = request_specification(prompt, self.provider, 'off', model=self.model)
+            specification.pop('stream', None)
+            specification.pop('stream_options', None)
+            specification['temperature'] = self.temperature
+        else:
+            specification = {'prompt':prompt,'provider':self.provider,'model':self.model,
+                             'temperature':self.temperature, 'max_tokens':6000, 'extra_body':{}}
+        record=cached_request(path,specification,retry_failed=True)
+        resume_billing = record is not None and is_recoverable_billing_error(record)
+        if record is not None and record['status'] == 'api_error':
+            # A provider-confirmed payment rejection is safe to retry on a new
+            # invocation, unlike uncertain or unclassified request outcomes.
+            if not resume_billing:
+                raise RuntimeError('Uncertain or failed saved request; inspect '+str(path))
+            if any(record.get(name) != value for name, value in specification.items()):
+                raise RuntimeError('Saved billing failure request configuration differs; inspect '+str(path))
+        if record is None or resume_billing:
+            key = getattr(self.client, 'api_key', '')
+            key = key if isinstance(key, str) else ''
             if self.client is None:
                 from openai import OpenAI
                 key=get_api_key(self.provider)
                 if not key:
                     raise RuntimeError('Provider not configured: '+self.provider)
+                client_options = {}
+                if os.getenv('DIRECT_RECIPROCITY_API_DIRECT') == '1':
+                    import httpx
+                    client_options['http_client'] = httpx.Client(trust_env=False, timeout=180)
                 self.client=OpenAI(api_key=key,base_url=get_base_url(self.provider),
-                                   timeout=180,max_retries=0)
+                                   timeout=180,max_retries=0, **client_options)
+            if resume_billing:
+                _archive_failed_request(self.directory.parent, path, record)
             record=begin_request(path,specification)
             try:
                 response=self.client.chat.completions.create(model=self.model,
@@ -76,8 +103,14 @@ class Generator:
                               usage=response.usage.model_dump() if response.usage else None,
                               finish_reason=response.choices[0].finish_reason)
             except Exception as exc:
-                record.update(status='api_error',error_type=type(exc).__name__)
+                record.update(status='api_error',error_type=type(exc).__name__,
+                              http_status=getattr(exc, 'status_code', None),
+                              exception_chain=transport_diagnostics(exc, key),
+                              finished_at=time.time())
+                record.update(provider_failure_metadata(exc, key))
                 write_json(path,record)
+                if is_recoverable_billing_error(record):
+                    raise RuntimeError('API failure Arrearage; restore the account balance and rerun; request saved at '+str(path)) from None
                 raise RuntimeError('API failure '+type(exc).__name__+'; request saved at '+str(path)) from None
             record['finished_at']=time.time()
             write_json(path,record)
