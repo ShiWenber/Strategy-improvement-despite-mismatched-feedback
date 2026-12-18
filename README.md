@@ -238,3 +238,26 @@ Packaging refuses to replace an existing ZIP. Choose a new `--output` path for
 another release.
 
 When maintaining a later paper revision, rebuild the manuscript first and copy its figures with `uv run python -m tools.freeze_paper_snapshot --manuscript PATH`. This command copies figure files into `assets/paper/` after checking the compiled figure and table numbering.
+
+## Manuscript submission package
+
+`tools/package_submission.py` prepares the files for a ScholarOne upload, where every
+file must carry a file designation. It resolves the LaTeX dependency closure of
+`paper_interface_focus/main.tex` rather than listing files by hand, so the package
+cannot drift from the manuscript:
+
+```sh
+uv run python -m tools.package_submission
+```
+
+This writes `paper_interface_focus/build/submission/` containing the compiled PDF,
+`manuscript_tex_source.zip` (all `.tex`, `.bib`, `.bst` and `.cls` files the build
+reads), `manuscript_figures.zip` (the graphics the manuscript draws) and
+`submission_manifest.json`, which names the designation for each upload. Build the
+manuscript first; the script refuses to package a missing or empty PDF. The appendix
+is part of the main document, so no separate supplementary file is produced.
+
+ScholarOne's compiler often struggles with `tex` files and does not verify the
+compilation, so the PDF is uploaded as the main document and the sources are supplied
+separately. `tests/test_submission_package.py` extracts the archives and compiles them
+standalone to confirm the sources build on their own.
