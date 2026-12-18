@@ -218,7 +218,7 @@ def test_paired_api_resume_rejects_environment_model_change_without_rewriting_ma
     name = provider.upper() + '_MODEL'
     monkeypatch.setenv(name, 'frozen-' + provider + '-fixture')
     output = tmp_path / 'qwen3_8' / mode if provider == 'qwen' else tmp_path / 'thinking'
-    actual_mode, _, api, version = improve.paired_settings(provider, mode)
+    actual_mode, api, version = improve.paired_settings(provider, mode)
     manifest = {'api': api, 'version': version, 'mode': actual_mode}
     write_json(output / 'manifest.json', manifest)
     before = (output / 'manifest.json').read_bytes()

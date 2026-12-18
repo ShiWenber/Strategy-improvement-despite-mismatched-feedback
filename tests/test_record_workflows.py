@@ -29,7 +29,7 @@ def test_experiments_are_self_contained_with_one_native_entry_point():
     assert {p.name for p in (ROOT / 'tools').rglob('*.py')} == {
         '__init__.py', 'render_report.py', 'reproduce.py', 'freeze_paper_snapshot.py',
         'package_reproduction.py', 'run_fresh_reproduction.py', 'reproduction_status.py', 'reproduction_report.py',
-        'check_archive_migration.py', 'migrate_archive.py'}
+        'check_archive.py'}
     assert not (ROOT / 'tools/generate_api.sh').exists()
     assert not (ROOT / 'tools/plot.sh').exists()
     assert not (ROOT / 'experiments/direct_reciprocity/generate_api.sh').exists()
@@ -113,11 +113,6 @@ def test_paired_cli_reuses_frozen_inputs_and_dispatches_existing_kernels(tmp_pat
     records.write_json(source / 'populations/s901.json', {'fixture': True})
     records.write_json(source / 'selection_scores' / (cid + '.json'), {'fixture': True})
     output = tmp_path / 'qwen3_8' / mode if provider == 'qwen' else tmp_path / 'thinking'
-    original_settings = improve.paired_settings
-    def settings_without_protocol(provider, mode, **kwargs):
-        selected_mode, _, api, version = original_settings(provider, mode, **kwargs)
-        return selected_mode, tmp_path / 'absent-protocol.md', api, version
-    monkeypatch.setattr(improve, 'paired_settings', settings_without_protocol)
     frozen = improve.prepare_paired(output, source, provider, mode)
     assert not (output / 'PROTOCOL.md').exists()
     assert frozen['new_calls'] == 2 * len(arms) and frozen['reused_initial_calls'] == 12

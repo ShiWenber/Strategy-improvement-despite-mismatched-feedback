@@ -14,22 +14,14 @@ import sys
 import threading
 import time
 
-from tools.reproduce import ROOT, RUNS, PREFIX, commands, read, collect_figures
+from experiments.direct_reciprocity.workspace import API_RECORDS, FRESH, LABELS, PAPER, RECORDS, ROOT, RUNS
+from tools.reproduce import FIGURES, PREFIX, commands, read, collect_figures
 from experiments.direct_reciprocity.records import write_json
 from experiments.direct_reciprocity.holdout_metrics import (
     audit_deltas, availability, parent_available, setting_available,
 )
 from experiments.config.load_env import api_environment, require_model
 
-FIGURES = (
-    ("figure1", "figure1", "Paper Figure 1: fixed method schematic"),
-    ("fig2", "figure2", "Paper Figure 2: four configurations, candidate and selected gains"),
-    ("fig3", "figure3", "Paper Figure 3: opponent payoffs and behavior probes"),
-    ("figS2", "figure4", "Paper Figure 4: candidate distributions and S3 selections"),
-    ("figS1", "figure5", "Paper Figure 5: S1/S2/S3 selection comparisons"),
-    ("figS3", "figure6", "Paper Figure 6: fixed-pool policies and selection decomposition"),
-    ("figS6", "figure7", "Paper Figure 7: parent-donor mismatch distances"),
-)
 CONFIGURATIONS = tuple(zip(RUNS, ("deepseek", "deepseek", "qwen", "qwen"),
                            ("off", "on", "off", "on")))
 RAW_FOLDERS = ("requests_initial", "initial", "populations", "contexts", "requests_candidates",
@@ -70,6 +62,8 @@ class Workflow:
     def __init__(self, args):
         self.args = args
         self.root = args.output.resolve()
+        if self.root == PAPER.resolve() or (self.root / "INPUT_MANIFEST.json").exists():
+            raise ValueError("The paper workspace is reserved for tools.reproduce")
         self.api = self.root / "api_call"
         self.analysis = self.root / "analysis"
         self.plot = self.root / "plot"
@@ -80,9 +74,11 @@ class Workflow:
                         DIRECT_RECIPROCITY_API_DIRECT="1")
         self.state_path = self.root / "RUN_STATUS.json"
         saved = read(self.state_path) if self.state_path.exists() else None
+        if saved and saved.get("source_kind") == "historical_archive":
+            raise ValueError("Use tools.reproduce for historical records")
         if offline:
             self.models = (dict(saved["models"]) if saved else recorded_models(
-                (self.analysis if args.steps == "plot" else self.api) / "results"))
+                self.root / (RECORDS if args.steps == "plot" else API_RECORDS)))
         else:
             self.models = {provider: require_model(provider, self.env) for provider in ("deepseek", "qwen")}
         if saved is not None and saved["models"] != self.models:
@@ -300,7 +296,7 @@ class Workflow:
                     for context, parent in parents.items() if parent.get("status") == "runtime_failure"]}
 
     def api_calls(self):
-        off = self.api / "results" / RUNS[0]
+        off = self.root / API_RECORDS / RUNS[0]
         shared = ("--output", off, "--env-file", self.env_file)
         self.module("01_freeze", "specificity", "freeze", *shared,
                     "--arms", "score", "accurate", "mismatched")
@@ -311,7 +307,7 @@ class Workflow:
                     "--api-workers", self.args.api_workers, "--workers", self.args.workers)
 
         def configuration(run, provider, mode):
-            destination = self.api / "results" / run
+            destination = self.root / API_RECORDS / run
             base = run == RUNS[0]
             label = "02_deepseek_off" if base else run.replace("/", "_")
             options = ("--provider", provider, "--mode", mode, "--output", destination,
@@ -406,8 +402,8 @@ class Workflow:
 
     def analyze(self):
         for run in RUNS:
-            source = self.api / "results" / run
-            target = self.analysis / "results" / run
+            source = self.root / API_RECORDS / run
+            target = self.root / RECORDS / run
             target.mkdir(parents=True, exist_ok=True)
             for path in source.rglob("*"):
                 relative = path.relative_to(source)
@@ -417,24 +413,15 @@ class Workflow:
                 destination = target / relative
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(path, destination)
-        for name, command in commands(self.analysis, self.analysis, "analysis"):
+        # New annotations are collected separately and never borrowed from the paper.
+        judgments = self.root / LABELS / "judgments"
+        for name, command in commands(self.root, "analysis", include_labels=judgments.is_dir()):
             self.run_command(name, command, "analysis", resume=False)
 
     def plots(self):
-        render = self.plot / "figures"
-        for name, command in commands(self.analysis, self.plot, "figures"):
+        for name, command in commands(self.root, "plot"):
             self.run_command(name, command, "plot", resume=False)
-        collect_figures(self.plot)
-        exports = []
-        for source, stem, description in FIGURES:
-            files = []
-            for extension in (("png", "pdf") if stem == "figure1" else ("png", "pdf", "svg")):
-                path = render / f"{stem}.{extension}"
-                if not path.is_file() or path.stat().st_size == 0:
-                    raise FileNotFoundError(path)
-                files.append({"path": str(path.relative_to(self.plot))})
-            exports.append({"figure": stem, "source_stem": source, "description": description,
-                            "static_method_schematic": stem == "figure1", "files": files})
+        exports = collect_figures(self.root)
         write(self.plot / "FIGURES_MANIFEST.json", {"status": "passed", "models": self.models,
               "created_at": now(), "new_data_only": True, "figures": exports,
               "note": "Figures 2–7 use new data only; Figure 1 is the original fixed method schematic."})
@@ -459,12 +446,13 @@ report the evaluable matched contexts; undefined gains are never set to zero.
   sealed selections and execution logs.
 - `analysis/`: analysis results, CSV/TeX tables and local raw
   input copies needed by the existing analyzers.
+- Appendix E.2 requires a separate annotation run with Jev. See the project README.
+  Once collected, its recount uses only this workspace's saved judgments.
 - `plot/figures/figure1.*` through `figure7.*`: all manuscript figures in
   PNG/PDF (plus SVG for data plots). `plot/FIGURES_MANIFEST.json` documents provenance.
 - `RUN_STATUS.json`: actual stage status; `passed` confirms completion.
 
-The internal `results/qwen3_8` and date-stamped folder names are compatibility
-paths used by the original analysis code. The frozen manifests and request
+The frozen manifests and request
 records identify the actual models above. No archived responses or quantitative plots
 are substituted. Figure 1 is the unchanged paper method schematic.
 
@@ -496,7 +484,7 @@ unavailable; successful default, noise and behavior measurements are retained.
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=ROOT / "reproduction")
+    parser.add_argument("--output", type=Path, default=FRESH)
     parser.add_argument("--steps", choices=("all", "api_call", "analysis", "plot", "audit"), default="all")
     parser.add_argument("--api-workers", type=int, default=12)
     parser.add_argument("--workers", type=int, default=36)

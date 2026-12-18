@@ -7,6 +7,7 @@ import sys
 import pytest
 
 from tools.render_report import render_report
+from experiments.direct_reciprocity.workspace import LABELS, PAPER, RECORDS
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'tools/render_report.py'
@@ -76,13 +77,15 @@ def test_cli_rejects_overwriting_source_or_rendering_nonfinite_statistics(tmp_pa
 
 
 @pytest.mark.parametrize('relative', [
-    'results/feedback_specificity_v2/ANALYSIS.json',
-    'results/feedback_specificity_v2/role_analysis/ANALYSIS.json',
-    'results/feedback_specificity_thinking_384k_20260923/ANALYSIS.json',
-    'results/qwen3_8/ANALYSIS.json',
+    'feedback_specificity_v2/ANALYSIS.json',
+    'feedback_specificity_v2/role_analysis/ANALYSIS.json',
+    'feedback_specificity_thinking_384k_20260923/ANALYSIS.json',
+    'qwen3_8/ANALYSIS.json',
 ])
 def test_current_paper_schemas_keep_every_numeric_value(relative):
-    source = ROOT / relative
+    if not PAPER.exists():
+        pytest.skip('Paper data bundle not installed')
+    source = PAPER / RECORDS / relative
     before = source.read_bytes()
     data = json.loads(before)
     report = render_report(data, relative)
@@ -114,17 +117,13 @@ def test_old_analysis_entries_write_json_without_markdown(tmp_path, module, entr
 
 @pytest.mark.parametrize('kind', ['distance', 'jev'])
 def test_specialized_analyses_preserve_reports_and_recompute_json(kind, tmp_path, monkeypatch, capsys):
+    if not PAPER.exists():
+        pytest.skip('Paper data bundle not installed')
     if kind == 'distance':
-        names = ['docs/direct_reciprocity/MISMATCH_DISTANCE_ANALYSIS.md',
-                 'docs/direct_reciprocity/MISMATCH_DISTANCE_ANALYSIS_reproduct.md']
+        paths = [PAPER / 'analysis/docs/direct_reciprocity' / name
+                 for name in ('MISMATCH_DISTANCE_ANALYSIS.md', 'MISMATCH_DISTANCE_ANALYSIS_reproduct.md')]
     else:
-        names = ['results/mismatch_detection_jev/REPORT.md',
-                 'results/mismatch_detection_jev/REPORT_reproduct.md']
-        if not (ROOT / 'results/mismatch_detection_jev/judgments').is_dir():
-            pytest.skip('JeV data is optional and is not a current figure input')
-        if not (ROOT / 'results/mismatch_detection_jev/jev_recount_reproduct.json').is_file():
-            pytest.skip('The optional JeV reference report is absent from this export')
-    paths = [ROOT / name for name in names]
+        paths = [PAPER / LABELS / name for name in ('REPORT.md', 'REPORT_reproduct.md')]
     original_reports = {path: path.read_bytes() for path in paths if path.is_file()}
     local_reports = {tmp_path / path.name: b'Retained reference report\n' for path in paths}
     for path, content in local_reports.items():
@@ -132,8 +131,8 @@ def test_specialized_analyses_preserve_reports_and_recompute_json(kind, tmp_path
 
     if kind == 'distance':
         from experiments.direct_reciprocity import mismatch_distance as analysis
-        monkeypatch.setattr(sys, 'argv', ['mismatch_distance', '--root', str(ROOT),
-                            '--docs', str(tmp_path), '--out-dir', str(tmp_path),
+        monkeypatch.setattr(sys, 'argv', ['mismatch_distance', '--workspace', str(PAPER),
+                            '--out-dir', str(tmp_path),
                             '--output-suffix', '_reproduct'])
         analysis.main()
         result = json.loads(capsys.readouterr().out)
@@ -143,20 +142,21 @@ def test_specialized_analyses_preserve_reports_and_recompute_json(kind, tmp_path
             filename = f'mismatch_distance_{mode}_reproduct.json'
             actual = json.loads((tmp_path / filename).read_text(encoding='utf-8'))
             reference = f'mismatch_distance_{mode}.json'
-            expected = json.loads((ROOT / 'docs/direct_reciprocity/mismatch_distance' / reference).read_text(encoding='utf-8'))
+            expected = json.loads((PAPER / 'analysis/reference' / reference).read_text(encoding='utf-8'))
             for key in ('rows', 'distance_summary', 'weak_mismatch_sensitivity'):
                 assert actual[key] == expected[key]
     else:
         from experiments.direct_reciprocity import judge_mismatch_detection_summary as analysis
-        monkeypatch.setattr(analysis, 'OUT', tmp_path)
         output = tmp_path / 'jev_recount_reproduct.json'
         monkeypatch.setattr(sys, 'argv', ['judge_mismatch_detection_summary', 'report',
-                            '--judgments-dir', str(ROOT / 'results/mismatch_detection_jev/judgments'),
+                            '--workspace', str(PAPER),
                             '--threshold', '0.40', '--confidence', '0.60', '--output-json', str(output)])
         analysis.main()
         actual = json.loads(output.read_text(encoding='utf-8'))
-        expected = json.loads((ROOT / 'results/mismatch_detection_jev/jev_recount_reproduct.json').read_text(encoding='utf-8'))
-        for key in ('files_judged', 'by_arm', 'failed', 'threshold', 'confidence_gate'):
+        expected = json.loads((PAPER / LABELS / 'summary.json').read_text(encoding='utf-8'))
+        for arm, counts in expected['by_arm'].items():
+            assert {key: actual['by_arm'][arm][key] for key in counts} == counts
+        for key in ('files_judged', 'failed', 'threshold', 'confidence_gate'):
             assert actual[key] == expected[key]
         assert json.loads(capsys.readouterr().out) == actual
 

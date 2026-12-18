@@ -9,6 +9,7 @@ from .core import Policy, versus
 from .records import read_json
 from .specificity import cfg_for
 from .specificity_assets import panel
+from .workspace import API_RECORDS, PAPER, RUNS
 
 
 
@@ -38,15 +39,16 @@ def replay_job(arg):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--work', type=Path, required=True)
-    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--workspace', type=Path, default=PAPER)
+    parser.add_argument('--output', type=Path)
     parser.add_argument('--workers', type=int, default=4)
     parser.add_argument('--full', action='store_true', help='Replay all default-H parent/candidate records; may take many hours')
     a = parser.parse_args()
-    roots = ['feedback_specificity_v2', 'feedback_specificity_thinking_384k_20260923', 'qwen3_8/off', 'qwen3_8/on']
+    a.output = a.output or a.workspace / 'analysis/replay.json'
+    records_dir = a.workspace / API_RECORDS
     tasks = []
-    for relative in roots:
-        root = a.work / 'results' / relative
+    for relative in RUNS:
+        root = records_dir / relative
         manifest = json.loads((root / 'manifest.json').read_text(encoding='utf-8'))
         parents = sorted({j['context'] for j in manifest['jobs']})
         tasks += [(str(root), 'parent', cid) for cid in (parents if a.full else parents[:1])]
@@ -55,7 +57,7 @@ def main():
             tasks += [(str(root), 'child', identity) for identity in (children if a.full else children[:1])]
     with ProcessPoolExecutor(max_workers=a.workers) as pool:
         values = list(pool.map(replay_job, tasks))
-    records = [{'configuration': Path(task[0]).relative_to(a.work / 'results').as_posix(), **value} for task, value in zip(tasks, values)]
+    records = [{'configuration': Path(task[0]).relative_to(records_dir).as_posix(), **value} for task, value in zip(tasks, values)]
     result = {'scope': 'All default-H records' if a.full else 'First lexicographic parent and first candidate in each arm, in each of four configurations',
               'simulator': 'project simulator; not an independent implementation',
               'records': records, 'games_replayed': sum(r.get('games_replayed', 0) for r in records),

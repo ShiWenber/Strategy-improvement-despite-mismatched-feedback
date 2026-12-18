@@ -38,12 +38,12 @@ def test_explicit_blank_model_does_not_fall_back_to_environment(monkeypatch, mod
 
 def test_paired_manifest_version_tracks_requested_qwen_model(monkeypatch):
     monkeypatch.setenv('QWEN_MODEL', 'qwen3.7-flash')
-    mode, _, api, version = improve.paired_settings('qwen', 'off')
+    mode, api, version = improve.paired_settings('qwen', 'off')
     assert (mode, api['model'], version) == ('off', 'qwen3.7-flash', 'qwen3.7-flash-v2')
     monkeypatch.setenv('QWEN_MODEL', 'another-qwen-fixture')
     assert improve.paired_settings('qwen', 'on')[-1] == 'another-qwen-fixture-v2'
     monkeypatch.setenv('DEEPSEEK_MODEL', 'configured-deepseek-fixture')
-    _, _, api, version = improve.paired_settings('deepseek', 'on')
+    _, api, version = improve.paired_settings('deepseek', 'on')
     assert api['model'] == 'configured-deepseek-fixture' and version == 'thinking-384k-v2'
 
 

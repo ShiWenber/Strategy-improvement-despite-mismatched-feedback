@@ -1,6 +1,5 @@
 """Guard required paper inputs and statistics, with optional provenance checks."""
 from collections import Counter
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,9 +10,11 @@ import pytest
 
 from tools import reproduce
 
-ROOT = Path(__file__).resolve().parents[1]
-RUNS = ['feedback_specificity_v2', 'feedback_specificity_thinking_384k_20260923',
-        'qwen3_8/off', 'qwen3_8/on']
+from experiments.direct_reciprocity.workspace import (
+    API_RECORDS, COMPARISON, DISTANCE, LABELS, PAPER, RECORDS, ROOT, RUNS,
+)
+
+pytestmark = pytest.mark.skipif(not PAPER.exists(), reason='Paper data bundle not installed')
 
 
 def read(path):
@@ -22,7 +23,7 @@ def read(path):
 
 @pytest.mark.parametrize('relative', RUNS)
 def test_archive_contains_complete_matching_and_score_pools(relative):
-    root = ROOT / 'results' / relative
+    root = PAPER / RECORDS / relative
     manifest = read(root / 'manifest.json')
     assert manifest['arms'] == ['accurate', 'mismatched', 'score']
     jobs = manifest['jobs']
@@ -32,7 +33,7 @@ def test_archive_contains_complete_matching_and_score_pools(relative):
     assert all(n == 2 for n in Counter((j['context'], j['arm']) for j in jobs).values())
     identities = {j['id'] for j in jobs}
     contexts = {j['context'] for j in jobs}
-    required = reproduce.paper_input_paths(ROOT)
+    required = reproduce.paper_input_paths(PAPER)
     expected = {'holdout': identities | contexts,
                 'selection_scores': identities | contexts if relative == RUNS[0]
                 else {j['id'] for j in jobs if j['arm'] == 'score'}}
@@ -57,12 +58,12 @@ def test_archive_contains_complete_matching_and_score_pools(relative):
 
 @pytest.mark.parametrize('relative', RUNS)
 def test_score_raw_population_contrasts_match_original_records(relative, recomputed_work):
-    root = ROOT / 'results' / relative
+    root = PAPER / RECORDS / relative
     manifest = read(root / 'manifest.json')
     name = {'feedback_specificity_v2': 'DeepSeek/OFF',
             'feedback_specificity_thinking_384k_20260923': 'DeepSeek/ON',
             'qwen3_8/off': 'Qwen/OFF', 'qwen3_8/on': 'Qwen/ON'}[relative]
-    summary = read(recomputed_work / 'results/model_comparison_20260928/score_baseline_data_reproduct.json')['configurations'][name]
+    summary = read(recomputed_work / COMPARISON / 'score_baseline_data_reproduct.json')['configurations'][name]
     records = [read(root / 'holdout' / (job['id'] + '.json')) for job in manifest['jobs']]
     for arm in ('accurate', 'mismatched'):
         values = []
@@ -78,7 +79,7 @@ def test_score_raw_population_contrasts_match_original_records(relative, recompu
 
 @pytest.mark.parametrize('relative', RUNS)
 def test_optional_request_archive_preserves_frozen_prompts(relative):
-    root = ROOT / 'results' / relative
+    root = PAPER / API_RECORDS / relative
     if not (root / 'requests_candidates').is_dir():
         pytest.skip('Full API request provenance is optional in the paper-only export')
     manifest = read(root / 'manifest.json')
@@ -91,7 +92,7 @@ def test_optional_request_archive_preserves_frozen_prompts(relative):
 
 @pytest.mark.parametrize('relative', RUNS)
 def test_condition_data_logs_are_complete_and_preserve_original_records(relative):
-    root = ROOT / 'results' / relative
+    root = PAPER / API_RECORDS / relative
     if not (root / 'arm_logs').is_dir():
         pytest.skip('Full condition logs are optional in the paper-only export')
     jobs = read(root / 'manifest.json')['jobs']
@@ -111,12 +112,10 @@ def test_condition_data_logs_are_complete_and_preserve_original_records(relative
 
 
 def test_reasoning_annotations_match_the_retained_on_requests():
-    if not (ROOT / 'results/mismatch_detection_jev').is_dir():
-        pytest.skip('JeV annotations are optional and are not current figure inputs')
-    jobs = read(ROOT / 'results/feedback_specificity_thinking_384k_20260923/manifest.json')['jobs']
+    jobs = read(PAPER / RECORDS / RUNS[1] / 'manifest.json')['jobs']
     identities = {j['id'] for j in jobs if j['arm'] in ('accurate', 'mismatched')}
     for folder in ['judgments', 'summaries']:
-        paths = list((ROOT / 'results/mismatch_detection_jev' / folder).glob('*.json'))
+        paths = list((PAPER / LABELS / folder).glob('*.json'))
         assert {p.stem for p in paths} == identities
         if folder == 'judgments':
             assert {read(p)['arm'] for p in paths} == {'accurate', 'mismatched'}
@@ -124,46 +123,53 @@ def test_reasoning_annotations_match_the_retained_on_requests():
 
 # Compare scientific results only; output paths are provenance.
 ANALYSIS_CHECKS = [
-    ('results/feedback_specificity_v2/ANALYSIS.json', [('raw',), ('selected',), ('primary',)]),
-    ('results/feedback_specificity_v2/role_analysis/ANALYSIS.json', [('summaries',)]),
-    *[('results/feedback_specificity_thinking_384k_20260923/ANALYSIS.json', [(key,)])
+    ('analysis/results/feedback_specificity_v2/ANALYSIS.json', [('raw',), ('selected',), ('primary',)]),
+    ('analysis/results/feedback_specificity_v2/role_analysis/ANALYSIS.json', [('summaries',)]),
+    *[('analysis/results/feedback_specificity_thinking_384k_20260923/ANALYSIS.json', [(key,)])
       for key in ('thinking', 'historical', 'focus_holm_two', 'configuration_differences_exploratory')],
-    *[(f'results/qwen3_8/{mode}/ANALYSIS.json', [('result',)]) for mode in ('off', 'on')],
-    *[('results/figure4_opponent_profiles_20260926/ANALYSIS.json', [('configs', mode, 'summaries')])
+    *[(f'analysis/results/qwen3_8/{mode}/ANALYSIS.json', [('result',)]) for mode in ('off', 'on')],
+    *[('analysis/results/figure4_opponent_profiles_20260926/ANALYSIS.json', [('configs', mode, 'summaries')])
       for mode in ('non_thinking', 'thinking')],
-    *[('results/reciprocity_population_visuals_20260924/behavior/ANALYSIS.json', [('configs', mode, 'summaries')])
+    *[('analysis/results/reciprocity_population_visuals_20260924/behavior/ANALYSIS.json', [('configs', mode, 'summaries')])
       for mode in ('non_thinking', 'thinking')],
-    *[(f'docs/direct_reciprocity/mismatch_distance/mismatch_distance_thinking_{mode}.json', [(key,)])
+    *[(f'analysis/reference/mismatch_distance_thinking_{mode}.json', [(key,)])
       for mode in ('off', 'on')
       for key in ('rows', 'distance_summary', 'distance_diagnostics', 'weak_mismatch_sensitivity')],
-    ('results/model_comparison_20260928/cross_model_mainline_data.json', [('statistics',)]),
-    ('results/model_comparison_20260928/score_baseline_data.json', [('configurations',)]),
+    ('analysis/results/model_comparison_20260928/cross_model_mainline_data.json', [('statistics',)]),
+    ('analysis/results/model_comparison_20260928/score_baseline_data.json', [('configurations',)]),
 ]
 
 
 @pytest.fixture(scope='session')
 def recomputed_work(tmp_path_factory):
     """Reuse a completed offline run, or regenerate from only allowed paper files."""
-    expected = {ROOT / name for name, _ in ANALYSIS_CHECKS}
-    expected = {path.with_name(path.stem + '_reproduct' + path.suffix) for path in expected}
-    expected.update(ROOT / 'results/model_comparison_20260928' / (name + '_reproduct.csv')
+    expected = {generated_file(PAPER, name) for name, _ in ANALYSIS_CHECKS}
+    expected.update(PAPER / 'analysis' / name for name in ('cached_labels.json', 'appendix_e2.csv'))
+    expected.update(PAPER / COMPARISON / (name + '_reproduct.csv')
                     for name in ('candidate_gains', 'population_gains', 'condition_statistics'))
     if all(path.is_file() for path in expected):
-        return ROOT
+        return PAPER
     work = tmp_path_factory.mktemp('paper-only-analysis')
-    inputs = reproduce.paper_input_paths(ROOT) | reproduce.paper_reference_paths(ROOT)
+    inputs = reproduce.paper_input_paths(PAPER) | reproduce.paper_reference_paths(PAPER)
+    inputs = {p for p in inputs if p.is_relative_to(PAPER)} | {PAPER / 'INPUT_MANIFEST.json'}
     for path in inputs:
-        target = work / path.relative_to(ROOT)
+        target = work / path.relative_to(PAPER)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, target)
     assert {p.relative_to(work) for p in work.rglob('*') if p.is_file()} == {
-        p.relative_to(ROOT) for p in inputs}
+        p.relative_to(PAPER) for p in inputs}
     reproduce.preflight(work)
     environment = dict(os.environ, PYTHONUTF8='1', PYTHONIOENCODING='utf-8', MPLBACKEND='Agg')
-    for step, command in reproduce.commands(work, work / 'results/reproduction/latest', 'analysis'):
+    for step, command in reproduce.commands(work, 'analysis'):
         result = subprocess.run(command, cwd=ROOT, env=environment, capture_output=True, text=True)
         assert result.returncode == 0, f'{step}\n{result.stdout}\n{result.stderr}'
     return work
+
+
+def generated_file(workspace, relative):
+    reference = Path(relative)
+    folder = DISTANCE if reference.parent == Path('analysis/reference') else reference.parent
+    return workspace / folder / (reference.stem + '_reproduct.json')
 
 
 def assert_same_results(expected, actual):
@@ -184,9 +190,8 @@ def assert_same_results(expected, actual):
 
 @pytest.mark.parametrize('relative,branches', ANALYSIS_CHECKS)
 def test_recomputed_analyses_match_paper_statistics(relative, branches, record_property, recomputed_work):
-    path = ROOT / relative
-    recomputed = recomputed_work / relative
-    original, recomputed = read(path), read(recomputed.with_name(path.stem + '_reproduct' + path.suffix))
+    original = read(PAPER / relative)
+    recomputed = read(generated_file(recomputed_work, relative))
     numbers = 0
     for branch in branches:
         before, after = original, recomputed
@@ -197,19 +202,10 @@ def test_recomputed_analyses_match_paper_statistics(relative, branches, record_p
 
 
 def test_paper_inputs_manifest_points_to_existing_files(record_property):
-    manifest = read(ROOT / 'results/reproduction/INPUT_MANIFEST.json')
-    records = manifest['records']
-    inputs, references = reproduce.paper_input_paths(ROOT), reproduce.paper_reference_paths(ROOT)
-    assert len(inputs) == manifest['figure_input_files'] == 3110
-    assert len(references) == manifest['paper_reference_files']
-    assert len(records) == manifest['unique_files'] == len(inputs | references)
-    assert {row['path'] for row in records} == {p.relative_to(ROOT).as_posix() for p in inputs | references}
-    for row in records:
-        path = ROOT / row['path']
-        assert path.is_file(), row['path']
-        assert path.stat().st_size == row['bytes'], row['path']
-        assert hashlib.sha256(path.read_bytes()).hexdigest() == row['sha256'], row['path']
-    record_property('inputs_verified', len(records))
+    manifest = reproduce.preflight(PAPER)
+    assert len(reproduce.paper_input_paths(PAPER)) == 3590
+    assert len(reproduce.paper_reference_paths(PAPER)) == 33
+    record_property('inputs_verified', len(manifest['sha256']))
 
 
 @pytest.mark.parametrize('name,rows', [
@@ -219,7 +215,7 @@ def test_paper_inputs_manifest_points_to_existing_files(record_property):
 ])
 def test_recomputed_csv_preserves_full_precision_matching_reference(name, rows, recomputed_work):
     import csv
-    path = recomputed_work / 'results/model_comparison_20260928' / (name + '_reproduct.csv')
+    path = recomputed_work / COMPARISON / (name + '_reproduct.csv')
     with path.open(encoding='utf-8', newline='') as handle:
         reader = csv.DictReader(handle)
         values = list(reader)
@@ -229,26 +225,27 @@ def test_recomputed_csv_preserves_full_precision_matching_reference(name, rows, 
     assert {r['arm'] for r in values} == {'accurate', 'mismatched', 'score'}
 
 
-def test_cached_label_report_matches_paper_counts():
-    path = ROOT / 'results/mismatch_detection_jev/jev_recount_reproduct.json'
-    if not path.is_file():
-        pytest.skip('Cached JeV report is optional and is not a current figure input')
-    report = read(path)
+def test_cached_label_report_matches_paper_counts(recomputed_work):
+    report = read(recomputed_work / 'analysis/cached_labels.json')
     assert report['threshold'] == .4 and report['confidence_gate'] == .6
     assert report['files_judged'] == 240
     assert all(report['by_arm'][arm]['files'] == 120 for arm in ('accurate', 'mismatched'))
     assert report['by_arm']['accurate']['confident'] == 0
     mismatch = report['by_arm']['mismatched']
     assert mismatch['confident'] == 31
+    assert mismatch['resolutions_among_confident'] == {'kept_using': 30, 'discarded': 1, 'unclear': 0}
+    assert mismatch['resolutions'] == {'kept_using': 119, 'discarded': 1, 'unclear': 0}
     assert mismatch['kept_using_among_confident'] == pytest.approx(30 / 31)
 
 
 def test_sampled_replay_matches_recorded_games():
-    path = ROOT / 'results/reproduction/replay_reproduct.json'
+    path = PAPER / 'analysis/replay.json'
     if not path.is_file():
         pytest.skip('Game replay report is optional in the paper-only export')
     report = read(path)
-    assert report['games_replayed'] == 2640 and len(report['records']) == 12
+    records = report['records']
+    assert len(records) == 16
+    assert report['games_replayed'] == 240 * sum(r['status'] == 'ok' for r in records)
     assert report['max_abs_error'] <= 1e-12 and report['live_api_calls'] == 0
     assert all(r['status'] in ('ok', 'invalid_candidate_no_game_replay') for r in report['records'])
 
@@ -257,8 +254,8 @@ def test_missing_parameterized_input_does_not_fall_back_to_paper_data(tmp_path):
     import subprocess
     import sys
     output = tmp_path / 'summary.json'
-    result = subprocess.run([sys.executable, str(ROOT / 'experiments/direct_reciprocity/cross_model_summary.py'),
-                             '--work', str(ROOT), '--analysis-suffix', '_missing', '--output', str(output)],
+    result = subprocess.run([sys.executable, '-m', 'experiments.direct_reciprocity.cross_model_summary',
+                             '--workspace', str(PAPER), '--analysis-suffix', '_missing', '--output', str(output)],
                             capture_output=True, text=True, cwd=ROOT)
     assert result.returncode != 0 and 'ANALYSIS_missing.json' in result.stderr
     assert not output.exists()

@@ -25,16 +25,13 @@ def paired_settings(provider, mode, *, model=None):
     """Resolve the original paired manifest metadata from explicit experiment settings."""
     if mode not in ('off', 'on'):
         raise ValueError('Thinking mode must be off or on')
-    if provider == 'deepseek':
-        protocol = Path('docs/direct_reciprocity/THINKING_384K_PROTOCOL.md')
-        version = 'thinking-384k-v2' if mode == 'on' else 'specificity-paired-off-v2'
-    else:
-        protocol = Path('results/qwen3_8/PROTOCOL.md')
     api = specification('', provider, mode, model=model)
     api.pop('prompt')
     if provider == 'qwen':
         version = api['model'] + '-v2'
-    return mode, protocol, api, version
+    else:
+        version = 'thinking-384k-v2' if mode == 'on' else 'specificity-paired-off-v2'
+    return mode, api, version
 
 
 def prepare_paired(root, source, provider, mode):
@@ -42,7 +39,7 @@ def prepare_paired(root, source, provider, mode):
     if (root / 'manifest.json').exists():
         return verify(root, provider, mode)
     old = check_manifest(source)
-    mode, protocol, api, version = paired_settings(provider, mode)
+    mode, api, version = paired_settings(provider, mode)
     if root.exists() and any(root.iterdir()):
         raise RuntimeError('Nonempty unsealed destination; inspect before preparing')
     root.mkdir(parents=True, exist_ok=True)
@@ -55,8 +52,6 @@ def prepare_paired(root, source, provider, mode):
         dst = root / relative
         dst.parent.mkdir(exist_ok=True)
         shutil.copyfile(src, dst)
-    if protocol.is_file():
-        shutil.copyfile(protocol, root / 'PROTOCOL.md')
     manifest = dict(version=version, provider=provider, mode=mode, source=str(source.resolve()),
                     jobs=old['jobs'], seeds=old['seeds'], arms=old['arms'],
                     ranks=old['ranks'], draws=old['draws'], config=old['config'],
@@ -99,7 +94,7 @@ def verify(root, provider, mode, *, check_model=True):
     manifest = check_manifest(root)
     if 'init_jobs' not in manifest:
         kwargs = {} if check_model else {'model': manifest['api']['model']}
-        _, _, api, version = paired_settings(provider, mode, **kwargs)
+        _, api, version = paired_settings(provider, mode, **kwargs)
         if (manifest['version'] != version or manifest.get('mode', 'on') != mode
                 or manifest.get('provider', manifest['api']['provider']) != provider):
             raise RuntimeError('Provider or mode identity changed')

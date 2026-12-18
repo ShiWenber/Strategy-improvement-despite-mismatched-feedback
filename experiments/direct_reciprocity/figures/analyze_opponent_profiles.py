@@ -1,6 +1,5 @@
 """Explore opponent-family payoffs from frozen H records, without new games.
 
-Output: results/figure4_opponent_profiles_20260926/ANALYSIS.json.
 The original population is the aggregation and bootstrap unit. These are
 descriptive, post hoc comparisons, not new confirmatory hypothesis tests.
 """
@@ -13,7 +12,8 @@ from statistics import mean
 
 import numpy as np
 
-ROOT = Path(__file__).resolve().parents[3]
+from ..workspace import OFF, ON, OPPONENTS, PAPER, RECORDS
+
 FAMILIES = ["recovery", "exploitation", "random", "memory"]
 ARMS = ["accurate", "mismatched"]
 STAGES = ["raw", "S3"]
@@ -23,13 +23,12 @@ N_BOOTSTRAP = 20000
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--work', type=Path, default=ROOT)
+    parser.add_argument('--workspace', type=Path, default=PAPER)
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
-    work = args.work.resolve()
-    runs = [('non_thinking', 'feedback_specificity_v2'),
-            ('thinking', 'feedback_specificity_thinking_384k_20260923')]
-    manifests = {mode: read_json(work / 'results' / run / 'manifest.json') for mode, run in runs}
+    workspace = args.workspace.resolve()
+    runs = [('non_thinking', OFF), ('thinking', ON)]
+    manifests = {mode: read_json(workspace / RECORDS / run / 'manifest.json') for mode, run in runs}
     seeds = manifests[runs[0][0]]['seeds']
     if not seeds or any(manifest['seeds'] != seeds for manifest in manifests.values()):
         raise ValueError('Opponent profiles require matching nonempty population seed orders')
@@ -85,7 +84,7 @@ def main():
         "configs": {},
     }
     for mode, run in runs:
-        source = work / "results" / run
+        source = workspace / RECORDS / run
         manifest = read_json(source / "manifest.json")
         sealed = read_json(source / "SELECTIONS_SEALED.json")
         selection = {
@@ -163,7 +162,7 @@ def main():
                 )
                 contrasts[stage][family] = summarize(values)
         result["configs"][mode] = {
-            "source_root": source.relative_to(work).as_posix(),
+            "source_root": source.relative_to(workspace).as_posix(),
             "source_files": ["manifest.json", "SELECTIONS_SEALED.json", "holdout/<context>.json", "holdout/<candidate_id>.json"],
             "n_parents": len({row['context'] for row in rows}),
             "n_pools_included": len(rows), "n_raw_slots_included": sum(len(jobs) for jobs in grouped.values()),
@@ -175,7 +174,7 @@ def main():
             "paired_accurate_minus_mismatched": contrasts,
             "pool_rows": rows,
         }
-    destination = args.output or work / "results/figure4_opponent_profiles_20260926/ANALYSIS.json"
+    destination = args.output or workspace / OPPONENTS / "ANALYSIS_reproduct.json"
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"Wrote {destination}")

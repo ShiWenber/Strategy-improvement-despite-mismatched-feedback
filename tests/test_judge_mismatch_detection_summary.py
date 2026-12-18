@@ -26,7 +26,8 @@ def test_extract_trace_sends_complete_trace_in_one_request(monkeypatch):
 
 def test_process_judges_cached_summary_without_length_metadata(tmp_path, monkeypatch):
     job = analysis.Job('s200-rank1-d0-pos0', 's200-rank1', 'mismatched', 0)
-    summary = {'summary': 'The report might describe a different parent.'}
+    source = analysis.SUMMARY_USER.format(block='Measured behavior', trace='Complete reasoning trace')
+    summary = {'summary': 'The report might describe a different parent.', 'source_hash': analysis.digest(source)}
     summaries = tmp_path / 'summaries'
     summaries.mkdir()
     (summaries / f'{job.job_id}.json').write_text(json.dumps(summary), encoding='utf-8')

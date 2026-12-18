@@ -8,11 +8,10 @@ from pathlib import Path
 import argparse
 import json
 
-ROOT = Path(__file__).resolve().parents[2]
+from .workspace import OFF, ON, PAPER, POPULATION, RECORDS
 import numpy as np
 
-RUNS = {'Thinking OFF': 'feedback_specificity_v2',
-        'Thinking ON': 'feedback_specificity_thinking_384k_20260923'}
+RUNS = {'Thinking OFF': OFF, 'Thinking ON': ON}
 ARMS = ('accurate', 'mismatched')
 def read(path):
     return json.loads(path.read_text(encoding='utf-8'))
@@ -26,15 +25,15 @@ def count_quality(rows):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--work', type=Path, default=ROOT)
+    parser.add_argument('--workspace', type=Path, default=PAPER)
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
-    work = args.work.resolve()
-    destination = args.output or work / 'results/reciprocity_population_visuals_20260924/population_summary.json'
+    workspace = args.workspace.resolve()
+    destination = args.output or workspace / POPULATION / 'population_summary_reproduct.json'
     destination.parent.mkdir(parents=True, exist_ok=True)
     data = {}
     for label, run in RUNS.items():
-        path = work / 'results' / run
+        path = workspace / RECORDS / run
         manifest = read(path / 'manifest.json')
         seeds = manifest['seeds']
         candidates = [read(path / 'candidates' / (job['id'] + '.json'))

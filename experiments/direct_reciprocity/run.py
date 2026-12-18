@@ -14,6 +14,7 @@ from .diagnostics import population_behavior
 from .records import (read_json, write_json, initial_identity, request_budget,
                                              configure_run, cached_request, begin_request)
 from .reuse import reuse_initial
+from .workspace import API_RECORDS, FRESH
 from .selection import selection_plan
 from .prompts import build_prompt
 from ..config.load_env import get_api_key, get_base_url, api_environment, require_model
@@ -200,7 +201,7 @@ def run(cfg, root, provider, model, initial_source=None):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--output',default='results/direct_reciprocity')
+    parser.add_argument('--output',type=Path, default=FRESH / API_RECORDS / 'direct_reciprocity')
     parser.add_argument('--provider',default='deepseek')
     parser.add_argument('--model')
     parser.add_argument('--env-file',type=Path,default=Path(__file__).resolve().parents[2]/'.env')

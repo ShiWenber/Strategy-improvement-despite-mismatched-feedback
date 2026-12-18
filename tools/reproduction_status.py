@@ -9,13 +9,7 @@ import os
 from pathlib import Path
 import time
 
-ROOT = Path(__file__).resolve().parents[1]
-CONFIGURATIONS = {
-    "DeepSeek/OFF": "feedback_specificity_v2",
-    "DeepSeek/ON": "feedback_specificity_thinking_384k_20260923",
-    "Qwen/OFF": "qwen3_8/off",
-    "Qwen/ON": "qwen3_8/on",
-}
+from experiments.direct_reciprocity.workspace import API_RECORDS, CONFIGURATIONS, FRESH
 
 
 def read_json(path, warnings, *, optional=False):
@@ -81,7 +75,7 @@ def checkpoint(output):
     state = read_json(output / "RUN_STATUS.json", warnings) or {}
     configurations, totals = {}, Counter()
     for label, relative in CONFIGURATIONS.items():
-        root = output / "api_call/results" / relative
+        root = output / API_RECORDS / relative
         manifest = read_json(root / "manifest.json", warnings, optional=True) or {}
         folders, combined = {}, Counter()
         for folder in ("requests_initial", "requests_candidates"):
@@ -168,6 +162,8 @@ def write_checkpoint(path, payload):
 
 
 def refresh(output):
+    if (output / "INPUT_MANIFEST.json").is_file():
+        raise ValueError("Use tools.check_archive for the offline paper workspace")
     snapshot = checkpoint(output)
     write_checkpoint(output / "api_call/CHECKPOINT.json", snapshot)
     print(json.dumps({"status": snapshot["status"], "responses": snapshot["experimental_responses_saved"],
@@ -179,7 +175,7 @@ def refresh(output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=ROOT / "reproduction")
+    parser.add_argument("--output", type=Path, default=FRESH)
     parser.add_argument("--watch", action="store_true")
     parser.add_argument("--interval", type=float, default=60.)
     args = parser.parse_args()

@@ -1,6 +1,7 @@
 """Post-hoc exact policy contrasts on sealed candidate pools; no API or game calls."""
 import argparse
 from .specificity_assets import ARMS
+from .workspace import OFF, PAPER, RECORDS
 import json
 from collections import defaultdict
 from pathlib import Path
@@ -120,7 +121,7 @@ def run(root, output_suffix=""):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('root', nargs='?', default='results/feedback_specificity_v2')
-    parser.add_argument('--output-suffix', default='')
+    parser.add_argument('root', nargs='?', default=PAPER / RECORDS / OFF)
+    parser.add_argument('--output-suffix', default='_reproduct')
     args = parser.parse_args()
     print(run(args.root, args.output_suffix))

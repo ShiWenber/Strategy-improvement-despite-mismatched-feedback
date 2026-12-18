@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 from .records import read_json, write_json
+from .workspace import DISTANCE, OFF, ON, PAPER, RECORDS
 import json
 from math import sqrt
 from pathlib import Path
@@ -39,8 +40,8 @@ EXPLOITATION_METRICS = ('own_cooperation_first4', 'own_cooperation_after4',
 ARMS = ('accurate', 'mismatched')
 
 REGIMES = {
-    'thinking_off': 'results/feedback_specificity_v2',
-    'thinking_on': 'results/feedback_specificity_thinking_384k_20260923',
+    'thinking_off': OFF,
+    'thinking_on': ON,
 }
 
 
@@ -533,20 +534,16 @@ def analyze_regime(name, root, output_dir, output_suffix=""):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--root', default='.', help='Worktree root (module import + results base).')
-    parser.add_argument('--docs', default='docs/direct_reciprocity')
+    parser.add_argument('--workspace', type=Path, default=PAPER)
     parser.add_argument('--out-dir', default=None)
-    parser.add_argument('--output-suffix', default='')
+    parser.add_argument('--output-suffix', default='_reproduct')
     args = parser.parse_args()
-    base = Path(args.root).resolve()
-    out_dir = Path(args.out_dir) if args.out_dir else base / args.docs / 'mismatch_distance'
+    base = args.workspace.resolve()
+    out_dir = Path(args.out_dir) if args.out_dir else base / DISTANCE
     out_dir.mkdir(parents=True, exist_ok=True)
     regimes = []
     for name, relative in REGIMES.items():
-        root = base / relative
-        if not root.exists():
-            print(json.dumps({'skipped': name, 'missing': str(root)}))
-            continue
+        root = base / RECORDS / relative
         analyze_regime(name, root, out_dir, args.output_suffix)
         regimes.append(name)
     print(json.dumps({'regimes': regimes, 'json_dir': str(out_dir)},

@@ -9,7 +9,8 @@ import numpy as np
 
 from .core import Policy
 from .records import read_json, write_json, population_root
-from .specificity import DEFAULT_ROOT, init_prompt, seal_selections
+from .specificity import init_prompt, seal_selections
+from .workspace import OFF, PAPER, RECORDS
 from .specificity_assets import experiment_arms
 from .holdout_metrics import (PAYOFF_SETTINGS, SETTINGS, audit_deltas, availability,
                               cluster_summary, delta_value, matched_contexts,
@@ -272,8 +273,8 @@ def analyze(root, output_suffix=""):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('root', nargs='?', default=DEFAULT_ROOT)
-    parser.add_argument('--output-suffix', default='', help='Append to the generated analysis filename.')
+    parser.add_argument('root', nargs='?', default=PAPER / RECORDS / OFF)
+    parser.add_argument('--output-suffix', default='_reproduct', help='Append to the generated analysis filename.')
     parser.add_argument('--audit-only', action='store_true', help='Run the optional record audit instead of analysis.')
     parser.add_argument('--audit-output', type=Path, help='Explicit destination for the optional audit JSON.')
     args = parser.parse_args()

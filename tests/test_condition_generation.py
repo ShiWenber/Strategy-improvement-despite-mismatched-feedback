@@ -250,7 +250,11 @@ def test_uncertain_native_request_is_logged_without_retry(batch, monkeypatch):
     ('feedback_specificity_thinking_384k_20260923', 'deepseek', 'on'),
     ('qwen3_8/off', 'qwen', 'off'), ('qwen3_8/on', 'qwen', 'on')])
 def test_shared_settings_preserve_all_archived_request_records(relative, provider, mode):
-    root = Path(__file__).resolve().parents[1] / 'results' / relative
+    from experiments.direct_reciprocity.workspace import API_RECORDS, PAPER
+    root = PAPER / API_RECORDS / relative
+    if not (PAPER / 'api_call').exists():
+        pytest.skip('Full request archive not installed')
+    assert (root / 'requests_candidates').is_dir()
     for path in (root / 'requests_candidates').glob('*.json'):
         saved = json.loads(path.read_text(encoding='utf-8-sig'))
         spec = generation.specification(saved['prompt'], provider, mode, model=saved['model'])

@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 import shutil
 
-from .reproduce import ROOT
+from experiments.direct_reciprocity.workspace import ROOT
 
 FIGURES = [
     (1, "fig_overview", "figure1"),

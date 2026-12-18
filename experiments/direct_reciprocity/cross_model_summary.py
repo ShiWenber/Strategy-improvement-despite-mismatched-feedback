@@ -10,18 +10,16 @@ import numpy as np
 
 from experiments.direct_reciprocity.specificity_analysis import contrast, summarize
 
-ROOT = Path(__file__).resolve().parents[2]
+from experiments.direct_reciprocity.workspace import COMPARISON, CONFIGURATIONS, PAPER, RECORDS
 
 RESULT_FILES = {
-    ('DeepSeek', 'Off'): 'results/feedback_specificity_v2/ANALYSIS.json',
-    ('DeepSeek', 'On'): 'results/feedback_specificity_thinking_384k_20260923/ANALYSIS.json',
-    ('Qwen', 'Off'): 'results/qwen3_8/off/ANALYSIS.json',
-    ('Qwen', 'On'): 'results/qwen3_8/on/ANALYSIS.json',
+    (provider, mode.title()): RECORDS / run / "ANALYSIS.json"
+    for label, run in CONFIGURATIONS.items()
+    for provider, mode in [label.split("/")]
 }
 
 
-def read(relative, analysis_suffix=''):
-    path = ROOT / relative
+def read(path, analysis_suffix=''):
     path = path.with_name(path.stem + analysis_suffix + path.suffix)
     return json.loads(path.read_text(encoding='utf-8'))
 
@@ -40,19 +38,19 @@ def raw_seed_values(result):
             - np.asarray(result['raw']['mismatched']['metrics']['default/score']['seed_values'], dtype=float))
 
 
-def export_csv(directory, analysis_suffix="", output_suffix=""):
+def export_csv(directory, analysis_suffix="", output_suffix="", *, workspace=PAPER):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     candidates, populations, summaries = [], [], []
     extended = any(
         metric.get('missing_contexts')
         for (model, mode), relative in RESULT_FILES.items()
-        for arm in result_block(model, mode, read(relative, analysis_suffix))['raw'].values()
+        for arm in result_block(model, mode, read(workspace / relative, analysis_suffix))['raw'].values()
         for metric in arm['metrics'].values())
     for (model, mode), relative in RESULT_FILES.items():
         config = model + '/' + mode.upper()
         rel = Path(relative).parent
-        root = ROOT / rel
+        root = workspace / rel
         manifest = read(root / 'manifest.json')
         report = read(root / 'ANALYSIS.json', analysis_suffix)
         stats = result_block(model, mode, report)
@@ -92,15 +90,15 @@ def export_csv(directory, analysis_suffix="", output_suffix=""):
             writer.writerows(rows)
 
 
-def score_baseline(analysis_suffix=''):
+def score_baseline(analysis_suffix='', *, workspace=PAPER):
     """Exploratory report-versus-Score contrasts paired within population seeds."""
     configurations = {}
     for (model, mode), relative in RESULT_FILES.items():
-        root = ROOT / Path(relative).parent
+        root = workspace / relative.parent
         manifest = read(root / 'manifest.json')
         if 'score' not in manifest['arms']:
             raise ValueError('Score records required in all four configurations')
-        payload = read(relative, analysis_suffix)
+        payload = read(workspace / relative, analysis_suffix)
         result = result_block(model, mode, payload)
         seeds = manifest['seeds']
         if len(set(seeds)) != len(seeds):
@@ -164,19 +162,18 @@ def export_score_csv(report, directory, output_suffix=''):
 
 
 def main():
-    global ROOT
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--work', type=Path, default=ROOT)
-    parser.add_argument('--analysis-suffix', default='')
+    parser.add_argument('--workspace', type=Path, default=PAPER)
+    parser.add_argument('--analysis-suffix', default='_reproduct')
     parser.add_argument('--output', type=Path)
     parser.add_argument('--csv-dir', type=Path, help='Also export candidate, population and condition CSVs.')
-    parser.add_argument('--output-suffix', default='', help='Suffix for exported CSV filenames.')
+    parser.add_argument('--output-suffix', default='_reproduct', help='Suffix for exported CSV filenames.')
     parser.add_argument('--score-output', type=Path, help='Score supplementary JSON; requires Score in every configuration.')
     args = parser.parse_args()
-    ROOT = args.work.resolve()
+    workspace = args.workspace.resolve()
     statistics, sources = {}, {}
     for (model, mode), relative in RESULT_FILES.items():
-        result = result_block(model, mode, read(relative, args.analysis_suffix))
+        result = result_block(model, mode, read(workspace / relative, args.analysis_suffix))
         raw_contrast = contrast(raw_seed_values(result))
         key = model + '/' + mode.upper()
         statistics[key] = {
@@ -188,15 +185,15 @@ def main():
               'unit': '20 shared independent populations; 3 parents per population',
               'interval': 'Unadjusted population bootstrap intervals',
               'note': 'Two report conditions only. S3 uses V; H was previously used in follow-ups.'}
-    destination = args.output or ROOT / 'results/model_comparison_20260928/cross_model_mainline_data.json'
+    destination = args.output or workspace / COMPARISON / f'cross_model_mainline_data{args.output_suffix}.json'
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
     if args.csv_dir:
-        export_csv(args.csv_dir, args.analysis_suffix, args.output_suffix)
-    score_available = ['score' in read(Path(relative).parent / 'manifest.json')['arms'] for relative in RESULT_FILES.values()]
+        export_csv(args.csv_dir, args.analysis_suffix, args.output_suffix, workspace=workspace)
+    score_available = ['score' in read(workspace / relative.parent / 'manifest.json')['arms'] for relative in RESULT_FILES.values()]
     if args.score_output or any(score_available):
-        score_report = score_baseline(args.analysis_suffix)
-        score_path = args.score_output or destination.parent / ('score_baseline_data' + args.analysis_suffix + '.json')
+        score_report = score_baseline(args.analysis_suffix, workspace=workspace)
+        score_path = args.score_output or destination.parent / ('score_baseline_data' + args.output_suffix + '.json')
         score_path.parent.mkdir(parents=True, exist_ok=True)
         score_path.write_text(json.dumps(score_report, indent=2) + '\n', encoding='utf-8')
         if args.csv_dir:

@@ -21,10 +21,30 @@ uv run python -m tools.reproduce
 uv run python -m tools.check_archive
 ```
 
-`tools.reproduce` defaults to `output/`. To select another staged paper workspace,
-pass `--output PATH` to both reproduction and verification. All stages use that
-workspace for their records and generated files. Figure 1 is the fixed method
-schematic in `assets/paper/`. Figures 2–7 use recomputed summaries.
+`tools.reproduce` defaults to `output/`. Use `--work` to select a workspace or
+its `analysis/` directory. With `--work`, `--output` selects the plot directory
+and defaults to `plot/` beside `analysis/`. Analysis results stay in the selected
+`analysis/` directory. Figure 1 is the fixed schematic in `assets/paper/`.
+Figures 2–7 use the selected summaries.
+
+To redraw existing results without making API calls or rerunning analysis, choose
+the input and destination independently.
+
+```sh
+# Paper records → output/plot/figures/
+uv run python -m tools.reproduce --work output/analysis --output output/plot --steps plot
+
+# Fresh records → reproduction/plot/figures/
+uv run python -m tools.reproduce --work reproduction/analysis --output reproduction/plot --steps plot
+```
+
+Plot-only runs write `figures/`, `logs/`, `generation_display.json`,
+`FIGURES_MANIFEST.json` and `RUN_REPORT.json` under the plot directory.
+Use a different destination to keep earlier exports. Add `--dry-run` to inspect
+the paths before writing files.
+
+Without `--work`, `--output PATH` still selects the whole workspace. To verify
+a paper workspace with the standard layout, use `tools.check_archive --output PATH`.
 
 | Location | Contents |
 | --- | --- |
@@ -36,7 +56,7 @@ schematic in `assets/paper/`. Figures 2–7 use recomputed summaries.
 | `output/analysis/tables/` | Tables I–V and three additional evidence tables in CSV and TeX |
 | `output/plot/figures/` | Figures 1–7 in PNG and PDF, plus SVG for Figures 2–7 |
 | `output/plot/FIGURES_MANIFEST.json` | Source and file list for each figure |
-| `output/RUN_REPORT.json` | Latest offline execution, commands and exit codes |
+| `output/RUN_REPORT.json` | Commands and exit codes for the latest standard full run or analysis |
 | `output/analysis/logs/` and `output/plot/logs/` | One log per step |
 
 For individual stages, use the following commands. Plotting requires the analysis

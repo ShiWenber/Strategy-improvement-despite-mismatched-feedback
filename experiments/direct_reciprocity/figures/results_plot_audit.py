@@ -4,8 +4,9 @@ import json,re
 from matplotlib.text import Text
 from matplotlib.lines import Line2D
 from matplotlib.transforms import Bbox
-ROOT=Path(__file__).resolve().parents[3]
-AUDIT=ROOT/'results/reproduction'
+from ..workspace import FIGURES_DIR, PAPER, ROOT
+
+AUDIT=PAPER/'plot/audit'
 WIDTH=175/25.4
 
 def path_label(path):
@@ -71,7 +72,7 @@ def validate_panel_layout(fig,stem):
 def render_audit(fig,stem,legend_labels,notes=None, *, output_dir=None, audit_dir=None):
     """Explicitly validate, render and record a figure audit when requested."""
     layout=validate_panel_layout(fig,stem)
-    source=Path(output_dir).resolve() if output_dir else ROOT/'reproduct'
+    source=Path(output_dir).resolve() if output_dir else PAPER/FIGURES_DIR
     audit=Path(audit_dir).resolve() if audit_dir else AUDIT
     source.mkdir(parents=True,exist_ok=True); audit.mkdir(parents=True,exist_ok=True)
     outputs={}

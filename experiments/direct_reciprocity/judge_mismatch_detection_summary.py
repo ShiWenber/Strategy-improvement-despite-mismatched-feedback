@@ -1,56 +1,29 @@
-"""Detect whether a reasoning trace notices a mismatched behavioural report.
+"""Recount Appendix E.2 or annotate new DeepSeek ON trajectories.
 
-Pipeline
---------
-1. **Extract** each Thinking-ON `reasoning_content` with `deepseek-flash`.
-   The extractor returns *verbatim quotes* about where the report came from rather
-   than a prose summary (a prose summary loses the signal).
-2. **Judge** with Jev (`jev-latest`) using two three-level :class:`Choice`
-   questions over the same state:
-
-       origin      questions_its_origin / accepts_as_labelled / silent
-       resolution  kept_using / discarded / unclear
-
-   Choice rather than a yes/no probability because it separates "silently kept
-   using it" from "explicitly accepted it as mine", returns `confidence` and
-   the full distribution, and needs no arbitrary cut point.
-3. **Summarize** cached judgments as JSON with per-condition rates and probabilities.
-
-The condition label is never placed in `state`; only the report block the model
-actually saw, plus the extraction. Otherwise the judgment leaks.
-
-Usage
------
-    uv run python -m experiments.direct_reciprocity.judge_mismatch_detection_summary prep
-    uv run python -m experiments.direct_reciprocity.judge_mismatch_detection_summary run --workers 16
-    uv run python -m experiments.direct_reciprocity.judge_mismatch_detection_summary report
+The offline report uses saved extractions and Jev judgments. For a separate
+new experiment, prep plans the two report arms and run extracts quotations
+and sends them to Jev with the report block, withholding the arm label.
 """
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import os
-import re
-import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT))
+from .records import digest, read_json, write_json
+from .workspace import API_RECORDS, FRESH, LABELS, ON, PAPER, RECORDS, ROOT
 
-from dotenv import load_dotenv  # noqa: E402
-
-load_dotenv(ROOT / '.env', override=False)
-
-RUN = ROOT / 'results' / 'feedback_specificity_thinking_384k_20260923'
-OUT = ROOT / 'results' / 'mismatch_detection_jev'
+RUN = PAPER / API_RECORDS / ON
+OUT = PAPER / LABELS
 ARMS = ('accurate', 'mismatched')
 
 JEV_MODEL = 'jev-latest'
-SUMMARY_MODEL = os.environ.get('DEEPSEEK_MODEL', 'deepseek-flash')
-SUMMARY_BASE = os.environ.get('DEEPSEEK_API_BASE', 'https://api.deepseek.com')
+SUMMARY_MODEL = 'deepseek-flash'
 
 RETRIES = 4
 
@@ -63,14 +36,6 @@ RESOLUTION_LEVELS = ('kept_using', 'discarded', 'unclear')
 # costing only two low-confidence mismatched detections.
 DEFAULT_THRESHOLD = 0.40
 DEFAULT_CONFIDENCE_GATE = 0.60
-
-# Positive labels for `validate`: mismatched traces whose text explicitly raises
-# that the report may belong to another policy. All 17 were read by hand; the
-# pattern is a lower bound on the true count (see JEV_DETECTION_VALIDATION.md).
-GOLD_PATTERN = re.compile(
-    r'(measured behavior|measurement[s]?|measured numbers)[^.]{0,60}'
-    r'(must|might|may|could|can)\s+be\s+(for|from|of|taken with)\s+(a\s+)?(different|another)',
-    re.I)
 
 
 @dataclass(frozen=True)
@@ -90,7 +55,7 @@ def deepseek_client():
     key = os.environ.get('DEEPSEEK_API_KEY')
     if not key:
         raise RuntimeError('DEEPSEEK_API_KEY not set')
-    return OpenAI(api_key=key, base_url=SUMMARY_BASE, timeout=300, max_retries=2)
+    return OpenAI(api_key=key, base_url=os.environ.get('DEEPSEEK_API_BASE', 'https://api.deepseek.com'), timeout=300, max_retries=2)
 
 
 def typesafe_key() -> str:
@@ -104,16 +69,27 @@ def typesafe_key() -> str:
 # Data
 # ---------------------------------------------------------------------------
 
+def appendix_jobs(manifest: dict) -> list[Job]:
+    """Select the paired report arms of the DeepSeek ON design, excluding Score."""
+    jobs = [Job(j['id'], j['context'], j['arm'], j['draw'])
+            for j in manifest['jobs'] if j['arm'] in ARMS]
+    contexts = {j.context for j in jobs}
+    expected = {(c, arm, draw) for c in contexts for arm in ARMS for draw in (0, 1)}
+    if (len(contexts) != 60 or len(jobs) != 240 or len({j.job_id for j in jobs}) != 240
+            or {(j.context, j.arm, j.draw) for j in jobs} != expected):
+        raise ValueError('Appendix E.2 requires 60 parents and two draws per parent in each report arm')
+    return jobs
+
+
 def load_jobs() -> list[Job]:
-    manifest = json.loads((RUN / 'manifest.json').read_text(encoding='utf-8'))
-    return [Job(j['id'], j['context'], j['arm'], j['draw']) for j in manifest['jobs']]
+    return appendix_jobs(read_json(RUN / 'manifest.json'))
 
 
 def load_record(job_id: str) -> dict:
-    return json.loads((RUN / 'requests_candidates' / f'{job_id}.json').read_text(encoding='utf-8'))
+    return read_json(RUN / 'requests_candidates' / f'{job_id}.json')
 
 
-_BLOCK_CACHE: dict[tuple[str, str], str] = {}
+_BLOCK_CACHE: dict[tuple[Path, str, str], str] = {}
 
 # Every appended block opens with one of these headers, so the block can be
 # found by a string scan. Do NOT diff the two prompts: `difflib` over two
@@ -126,12 +102,13 @@ BLOCK_HEADERS = {
 BLOCK_END = '\nReturn only'
 
 
-def report_block(context_id: str, arm: str) -> str:
+def report_block(context_id: str, arm: str, source: Path | None = None) -> str:
     """The block appended for `arm`, located by its header in the stored prompt."""
-    key = (context_id, arm)
+    source = source or RUN
+    key = (source, context_id, arm)
     if key in _BLOCK_CACHE:
         return _BLOCK_CACHE[key]
-    ctx = json.loads((RUN / 'contexts' / f'{context_id}.json').read_text(encoding='utf-8'))
+    ctx = read_json(source / 'contexts' / f'{context_id}.json')
     prompt = ctx['prompts'][arm]
     header = BLOCK_HEADERS.get(arm)
     start = prompt.index(header) if header else -1
@@ -142,13 +119,6 @@ def report_block(context_id: str, arm: str) -> str:
         block = prompt[start:end if end > 0 else len(prompt)].strip()
     _BLOCK_CACHE[key] = block
     return block
-
-
-def gold_label(job: Job, trace: str) -> str | None:
-    """Provisional label. Positives = hand-audited mismatched traces; negatives = other arms."""
-    if job.arm == 'mismatched':
-        return 'positive' if GOLD_PATTERN.search(trace) else 'unknown'
-    return 'negative'
 
 
 # ---------------------------------------------------------------------------
@@ -188,6 +158,8 @@ SUMMARY_USER = (
 
 
 def _call_summary(client, system: str, user: str) -> str:
+    from .condition_generation import specification
+    request = specification(user, 'deepseek', 'off', model=SUMMARY_MODEL)
     for attempt in range(RETRIES):
         try:
             resp = client.chat.completions.create(
@@ -196,7 +168,7 @@ def _call_summary(client, system: str, user: str) -> str:
                           {'role': 'user', 'content': user}],
                 temperature=0,
                 max_tokens=2500,
-                extra_body={'thinking': {'type': 'disabled'}},
+                extra_body=request['extra_body'],
             )
             return resp.choices[0].message.content or ''
         except Exception as exc:  # noqa: BLE001
@@ -306,37 +278,41 @@ def judge_summary(summary: str, block: str) -> dict:
 # ---------------------------------------------------------------------------
 
 def process(job: Job, force: bool = False) -> dict:
-    (OUT / 'judgments').mkdir(parents=True, exist_ok=True)
-    (OUT / 'summaries').mkdir(parents=True, exist_ok=True)
     cache = OUT / 'judgments' / f'{job.job_id}.json'
-    if cache.exists() and not force:
-        return json.loads(cache.read_text(encoding='utf-8'))
-
     record = load_record(job.job_id)
     trace = record.get('reasoning_content') or ''
+    if not trace.strip():
+        raise ValueError(f'No visible reasoning for {job.job_id}')
     block = report_block(job.context, job.arm)
-
+    source_hash = digest(SUMMARY_USER.format(block=block, trace=trace))
     summary_path = OUT / 'summaries' / f'{job.job_id}.json'
-    if summary_path.exists() and not force:
-        summ = json.loads(summary_path.read_text(encoding='utf-8'))
-    else:
-        summ = extract_trace(deepseek_client(), trace, block)
-        summary_path.write_text(json.dumps({**summ, 'job_id': job.job_id}, indent=2,
-                                           ensure_ascii=False), encoding='utf-8')
+    summ = read_json(summary_path) if summary_path.is_file() and not force else {}
+    if summ and summ.get('source_hash') != source_hash:
+        raise ValueError(f'Cached extraction belongs to different data for {job.job_id}')
+    if summ.get('summary') and cache.is_file() and not force:
+        saved = read_json(cache)
+        if saved.get('source_hash') != source_hash:
+            raise ValueError(f'Cached judgment belongs to different data for {job.job_id}')
+        if saved.get('ok'):
+            return saved
+    if not summ.get('summary'):
+        with deepseek_client() as client:
+            summ = extract_trace(client, trace, block)
+        write_json(summary_path, {**summ, 'job_id': job.job_id, 'source_hash': source_hash})
 
     verdict = (judge_summary(summ['summary'], block) if summ['summary']
                else {'ok': False, 'error_type': 'EmptySummary', 'error': ''})
     payload = {
         'job_id': job.job_id, 'context': job.context, 'arm': job.arm, 'draw': job.draw,
-        'status': record.get('status'),
+        'status': record.get('status'), 'source_hash': source_hash,
         **verdict,
     }
-    cache.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding='utf-8')
+    write_json(cache, payload)
     return payload
 
 
 def run(jobs: list[Job], workers: int, force: bool = False) -> None:
-    done = 0
+    done = failed = 0
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {pool.submit(process, job, force): job for job in jobs}
         for future in as_completed(futures):
@@ -344,31 +320,75 @@ def run(jobs: list[Job], workers: int, force: bool = False) -> None:
             done += 1
             try:
                 row = future.result()
+                if not row.get('ok'):
+                    raise RuntimeError(row.get('error_type', 'Jev annotation failed'))
                 label = row.get('origin_choice') or '—'
                 prob = row.get('origin_prob_questions')
                 prob_text = '  —  ' if prob is None else f'{prob:.2f}'
                 print(f'[{done}/{len(jobs)}] {job.job_id:24s} {job.arm:12s} '
                       f'{prob_text} {label}', flush=True)
             except Exception as exc:  # noqa: BLE001
+                failed += 1
                 print(f'[{done}/{len(jobs)}] FAIL {job.job_id}: {type(exc).__name__}: {exc}', flush=True)
+    if failed:
+        raise RuntimeError(f'{failed} annotations failed. Re-run the same command to resume.')
 
 
-def load_judgments(directory=None) -> list[dict]:
-    return [json.loads(p.read_text(encoding='utf-8'))
-            for p in sorted((directory or OUT / 'judgments').glob('*.json'))]
+def load_judgments(workspace: Path) -> list[dict]:
+    jobs = appendix_jobs(read_json(workspace / RECORDS / ON / 'manifest.json'))
+    expected = {job.job_id for job in jobs}
+    for folder in ('judgments', 'summaries'):
+        directory = workspace / LABELS / folder
+        actual = {p.stem for p in directory.glob('*.json')}
+        if actual != expected:
+            raise ValueError(f'Incomplete or unrelated Appendix E.2 data in {directory} '
+                             f'({len(expected - actual)} missing, {len(actual - expected)} unexpected)')
+
+    fresh = not (workspace / LABELS / 'summary.json').is_file()
+    rows = []
+    for job in sorted(jobs, key=lambda j: j.job_id):
+        name = f'{job.job_id}.json'
+        excerpt = read_json(workspace / LABELS / 'summaries' / name)
+        if excerpt.get('job_id') != job.job_id or not excerpt.get('summary', '').strip():
+            raise ValueError(f'Missing or mismatched extraction for {job.job_id}')
+        row = read_json(workspace / LABELS / 'judgments' / name)
+        if fresh:
+            source = workspace / API_RECORDS / ON
+            trace = read_json(source / 'requests_candidates' / name)['reasoning_content']
+            block = report_block(job.context, job.arm, source)
+            expected_hash = digest(SUMMARY_USER.format(block=block, trace=trace))
+            if row.get('source_hash') != expected_hash or excerpt.get('source_hash') != expected_hash:
+                raise ValueError(f'Annotation source mismatch for {job.job_id}')
+        if any(row.get(k) != v for k, v in vars(job).items()):
+            raise ValueError(f'Judgment does not match the DeepSeek ON manifest for {job.job_id}')
+        if (row.get('ok') is not True or row.get('origin_choice') not in ORIGIN_LEVELS
+                or row.get('resolution_choice') not in RESOLUTION_LEVELS
+                or not row.get('model') or any(not 0 <= row[k] <= 1 for k in
+                    ('origin_prob_questions', 'origin_prob_accepts', 'origin_prob_silent', 'origin_confidence'))):
+            raise ValueError(f'Invalid Jev judgment for {job.job_id}')
+        rows.append(row)
+    return rows
 
 
 # ---------------------------------------------------------------------------
 # Commands
 # ---------------------------------------------------------------------------
 
+def save_plan(jobs: list[Job]) -> None:
+    path = OUT / 'plan.json'
+    plan = {'run': (API_RECORDS / ON).as_posix(), 'jev_model': JEV_MODEL,
+            'summary_model': SUMMARY_MODEL, 'files': [vars(job) for job in jobs]}
+    if path.exists():
+        if read_json(path) != plan:
+            raise ValueError(f'Annotation settings or jobs differ from {path}')
+    else:
+        write_json(path, plan)
+
+
 def cmd_prep(_args) -> None:
-    rows = [{'job_id': job.job_id, 'arm': job.arm} for job in load_jobs()]
-    OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / 'plan.json').write_text(json.dumps(
-        {'run': str(RUN), 'jev_model': JEV_MODEL, 'summary_model': SUMMARY_MODEL,
-         'files': rows}, indent=2),
-        encoding='utf-8')
+    jobs = load_jobs()
+    save_plan(jobs)
+    rows = [vars(job) for job in jobs]
     by_arm: dict[str, dict[str, int]] = {}
     for r in rows:
         slot = by_arm.setdefault(r['arm'], {'files': 0})
@@ -378,6 +398,14 @@ def cmd_prep(_args) -> None:
 
 def cmd_run(args) -> None:
     jobs = load_jobs()
+    save_plan(jobs)
+    typesafe_key()
+    if not os.environ.get('DEEPSEEK_API_KEY'):
+        raise RuntimeError('DEEPSEEK_API_KEY not set')
+    try:
+        build_questions()
+    except ImportError as exc:
+        raise RuntimeError('New Jev annotations require uv run --extra annotations') from exc
     if args.only:
         keep = set(args.only)
         jobs = [j for j in jobs if j.job_id in keep]
@@ -389,50 +417,34 @@ def cmd_run(args) -> None:
     run(jobs, args.workers, args.force)
 
 
-
-def _confusion(rows: list[dict], threshold: float) -> dict:
-    """Predict `questions_its_origin` when its probability clears `threshold`.
-
-    The Choice label itself is not thresholded; the probability behind it is,
-    so a level that nearly won still counts as leaning that way.
-    """
-    tp = fp = tn = fn = 0
-    for row in rows:
-        value = row.get('origin_prob_questions')
-        if value is None:
-            continue
-        pred = value >= threshold
-        if row['gold'] == 'positive':
-            tp += pred
-            fn += not pred
-        else:
-            fp += pred
-            tn += not pred
-    return {'tp': tp, 'fp': fp, 'tn': tn, 'fn': fn,
-            'sensitivity': tp / (tp + fn) if tp + fn else None,
-            'specificity': tn / (tn + fp) if tn + fp else None}
-
+def write_table(path: Path, by_arm: dict) -> None:
+    """Export counts with separate denominators for flagged and all trajectories."""
+    with path.open('w', encoding='utf-8', newline='') as handle:
+        writer = csv.writer(handle, lineterminator='\n')
+        writer.writerow(['arm', 'total', 'flagged', *('flagged_' + k for k in RESOLUTION_LEVELS),
+                         *('all_' + k for k in RESOLUTION_LEVELS)])
+        for arm, counts in by_arm.items():
+            writer.writerow([arm, counts['files'], counts['confident'],
+                             *(counts[field][k] for field in ('resolutions_among_confident', 'resolutions')
+                               for k in RESOLUTION_LEVELS)])
 
 
 def cmd_report(args) -> None:
-    rows = load_judgments(args.judgments_dir)
-    if not rows:
-        print('nothing judged yet')
-        return
+    rows = load_judgments(args.workspace)
     thr, gate = args.threshold, args.confidence
 
     by_arm = {}
     for arm in ARMS:
-        sub = [r for r in rows if r['arm'] == arm and r.get('origin_prob_questions') is not None]
-        if not sub:
-            continue
+        sub = [r for r in rows if r['arm'] == arm]
         n = len(sub)
         labels = {level: sum(1 for r in sub if r.get('origin_choice') == level)
                   for level in ORIGIN_LEVELS}
         resolutions = {level: sum(1 for r in sub if r.get('resolution_choice') == level)
                        for level in RESOLUTION_LEVELS}
         leaning = [r for r in sub if r['origin_prob_questions'] >= thr]
-        confident = [r for r in leaning if (r.get('origin_confidence') or 0) >= gate]
+        confident = [r for r in leaning if r['origin_confidence'] >= gate]
+        flagged = {level: sum(r['resolution_choice'] == level for r in confident)
+                   for level in RESOLUTION_LEVELS}
         by_arm[arm] = {
             'files': n,
             'labels': labels,
@@ -447,24 +459,33 @@ def cmd_report(args) -> None:
             'confident': len(confident),
             'confident_rate': len(confident) / n,
             'resolutions': resolutions,
-            'kept_using_among_confident': (
-                sum(1 for r in confident if r.get('resolution_choice') == 'kept_using') / len(confident)
-                if confident else None),
+            'resolutions_among_confident': flagged,
+            'kept_using_among_confident': flagged['kept_using'] / len(confident) if confident else None,
         }
 
+    reference = OUT / 'summary.json'
+    state = args.workspace / 'RUN_STATUS.json'
+    if reference.exists() and state.is_file() and read_json(state).get('source_kind') != 'historical_archive':
+        raise ValueError('Cannot reuse historical Jev annotations for a new run')
+    if (args.workspace / 'INPUT_MANIFEST.json').exists() and not reference.is_file():
+        raise FileNotFoundError(reference)
+    metadata = read_json(reference) if reference.is_file() else read_json(OUT / 'plan.json')
+    models = sorted({row['model'] for row in rows})
     summary = {
-        'run': str(RUN.relative_to(ROOT)),
-        'jev_model': rows[0].get('model'),
-        'summary_model': SUMMARY_MODEL,
+        'source_kind': 'historical_archive' if reference.is_file() else 'fresh',
+        'run': (RECORDS / ON).as_posix(),
+        'jev_model': models[0] if len(models) == 1 else models,
+        'summary_model': metadata.get('summary_model'),
         'threshold': thr,
         'confidence_gate': gate,
         'files_judged': len(rows),
         'failed': sum(1 for r in rows if not r.get('ok')),
         'by_arm': by_arm,
     }
-    output_json = args.output_json or OUT / 'summary.json'
-    output_json.parent.mkdir(parents=True, exist_ok=True)
-    output_json.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding='utf-8')
+    output_json = args.output_json or args.workspace / 'analysis/cached_labels.json'
+    write_json(output_json, summary)
+    if args.output_json is None:
+        write_table(args.workspace / 'analysis/appendix_e2.csv', by_arm)
 
     print(json.dumps(summary, indent=2, ensure_ascii=False))
 
@@ -480,9 +501,23 @@ def main() -> None:
     parser.add_argument('--only', nargs='*')
     parser.add_argument('--arms', nargs='*', choices=ARMS)
     parser.add_argument('--force', action='store_true')
-    parser.add_argument('--judgments-dir', type=Path, help='Cached labels used by report; no API calls.')
+    parser.add_argument('--workspace', type=Path, help='Defaults to output for report and reproduction for prep/run')
+    parser.add_argument('--env-file', type=Path, default=ROOT / '.env')
     parser.add_argument('--output-json', type=Path)
     args = parser.parse_args()
+    global RUN, OUT, SUMMARY_MODEL
+    args.workspace = (args.workspace or (PAPER if args.command == 'report' else FRESH)).resolve()
+    RUN = args.workspace / API_RECORDS / ON
+    _BLOCK_CACHE.clear()
+    OUT = args.workspace / LABELS
+    if args.command != 'report':
+        if (args.workspace == PAPER.resolve() or (args.workspace / 'INPUT_MANIFEST.json').exists()
+                or (OUT / 'summary.json').exists()):
+            parser.error('Historical annotations are read-only. Select a fresh workspace.')
+        from dotenv import load_dotenv
+        from ..config.load_env import require_model
+        load_dotenv(args.env_file, override=True)
+        SUMMARY_MODEL = require_model('deepseek')
     {'prep': cmd_prep, 'run': cmd_run, 'report': cmd_report}[args.command](args)
 
 

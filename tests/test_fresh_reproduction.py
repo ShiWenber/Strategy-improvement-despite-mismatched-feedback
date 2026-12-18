@@ -51,7 +51,7 @@ def test_analysis_runs_without_audit_prerequisites(tmp_path, monkeypatch):
     source = workflow.api / "results" / fresh.RUNS[0]
     records.write_json(source / "manifest.json", {"jobs": []})
     (source / "AUDIT.json").write_text("invalid audit JSON", encoding="utf-8")
-    monkeypatch.setattr(fresh, "commands", lambda *args: [("analysis", ["offline-analysis"])])
+    monkeypatch.setattr(fresh, "commands", lambda *args, **kwargs: [("analysis", ["offline-analysis"])])
     with patch.object(Workflow, "audit_api", side_effect=RuntimeError("audit failed")) as audit:
         with patch.object(workflow, "run_command") as execute:
             workflow.analyze()
@@ -381,7 +381,7 @@ def test_plot_plan_collects_all_seven_manuscript_figures(tmp_path, monkeypatch):
         "14_selection": ("figS1", "figS3"),
         "15_distance_figure": ("figS6",),
     }
-    data_arguments = ("--work", "--cross-model", "--deepseek-off", "--deepseek-on",
+    data_arguments = ("--cross-model", "--deepseek-off", "--deepseek-on",
                       "--qwen-off-manifest", "--qwen-off-analysis", "--qwen-on-manifest",
                       "--qwen-on-analysis", "--opponent-profiles", "--behavior-analysis",
                       "--input", "--off-analysis", "--off-role-analysis", "--on-analysis")

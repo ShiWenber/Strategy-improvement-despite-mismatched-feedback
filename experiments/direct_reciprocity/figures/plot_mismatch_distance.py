@@ -8,6 +8,7 @@ from matplotlib.lines import Line2D
 import numpy as np
 from .results_plot_style import apply_style,panel_title,panel_legend,BLUE,GREY
 from .results_plot_style import save_figure, WIDTH
+from ..workspace import DISTANCE, FIGURES_DIR, PAPER, ROOT
 from .plot_data import fit_axis, finite_values, draw_intervals
 
 
@@ -49,10 +50,9 @@ def distance_figure(off, on):
 
 
 def main():
-    ROOT=Path(__file__).resolve().parents[3]
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--inputs',nargs=2,type=Path,default=[ROOT/f'docs/direct_reciprocity/mismatch_distance/mismatch_distance_thinking_{m}.json' for m in ('off','on')])
-    parser.add_argument('--output-dir',type=Path,default=ROOT/'reproduct')
+    parser.add_argument('--inputs',nargs=2,type=Path,default=[PAPER/DISTANCE/f'mismatch_distance_thinking_{m}_reproduct.json' for m in ('off','on')])
+    parser.add_argument('--output-dir',type=Path,default=PAPER/FIGURES_DIR)
     args=parser.parse_args()
     SOURCES=args.inputs
     os.environ.setdefault('MPLCONFIGDIR',str(ROOT/'.mplconfig'))

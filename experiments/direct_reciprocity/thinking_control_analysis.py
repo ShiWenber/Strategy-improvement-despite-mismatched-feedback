@@ -12,8 +12,7 @@ from .specificity_analysis import contrast, holm, aggregate_holdouts
 from .condition_generation import specification
 from .holdout_metrics import audit_deltas
 
-SOURCE = Path('results/feedback_specificity_v2')
-DEFAULT_ROOT = Path('results/feedback_specificity_thinking_384k_20260923')
+from .workspace import OFF, ON, PAPER, RECORDS
 
 
 def audit(root, m):
@@ -109,7 +108,7 @@ def paired_focus(new, old):
     return out
 
 
-def analyze(root, source=SOURCE, output_suffix=""):
+def analyze(root, source, output_suffix=""):
     root, source = Path(root), Path(source)
     m = read_json(root / 'manifest.json')
     new, old = aggregate(root,m), aggregate(source,m)
@@ -136,9 +135,9 @@ def analyze(root, source=SOURCE, output_suffix=""):
 
 if __name__=='__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('root',nargs='?',default=str(DEFAULT_ROOT))
-    parser.add_argument('--source', type=Path, default=SOURCE, help='Shared OFF parent records.')
-    parser.add_argument('--output-suffix', default='')
+    parser.add_argument('root',nargs='?',type=Path,default=PAPER / RECORDS / ON)
+    parser.add_argument('--source', type=Path, help='Shared OFF records (defaults to the sibling run).')
+    parser.add_argument('--output-suffix', default='_reproduct')
     parser.add_argument('--audit-only', action='store_true', help='Run the optional record audit instead of analysis.')
     parser.add_argument('--audit-output', type=Path, help='Explicit destination for the optional audit JSON.')
     args = parser.parse_args()
@@ -151,4 +150,4 @@ if __name__=='__main__':
     else:
         if args.audit_output is not None:
             parser.error('--audit-output requires --audit-only')
-        analyze(args.root, args.source, args.output_suffix)
+        analyze(args.root, args.source or args.root.parent / OFF, args.output_suffix)

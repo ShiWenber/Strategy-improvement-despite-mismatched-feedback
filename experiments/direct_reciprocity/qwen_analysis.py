@@ -5,8 +5,7 @@ from pathlib import Path
 
 import numpy as np
 
-WORKSPACE = Path(__file__).resolve().parents[2]
-ROOT = WORKSPACE / 'results/qwen3_8'
+from .workspace import PAPER, QWEN, RECORDS
 
 from .condition_generation import specification
 from .records import read_json, write_json
@@ -50,7 +49,7 @@ def audit(root, manifest):
             'reasoning_characters': sum(len(row.get('reasoning_content') or '') for row in rows)}
 
 
-def analyze(input_root=ROOT, output_suffix=""):
+def analyze(input_root, output_suffix=""):
     input_root = Path(input_root)
     manifests = {mode: read_json(input_root / mode / 'manifest.json') for mode in ('off', 'on')}
     model = manifests['off']['api']['model']
@@ -79,8 +78,8 @@ def analyze(input_root=ROOT, output_suffix=""):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--root', type=Path, default=ROOT)
-    parser.add_argument('--output-suffix', default='')
+    parser.add_argument('--root', type=Path, default=PAPER / RECORDS / QWEN)
+    parser.add_argument('--output-suffix', default='_reproduct')
     parser.add_argument('--audit-only', action='store_true', help='Run optional record audits instead of analysis.')
     parser.add_argument('--audit-output', type=Path, help='Explicit destination for the optional audit JSON.')
     args = parser.parse_args()

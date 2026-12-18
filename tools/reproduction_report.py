@@ -12,7 +12,8 @@ import re
 import time
 from urllib.parse import quote
 
-from tools.reproduction_status import CONFIGURATIONS, ROOT, pid_alive
+from tools.reproduction_status import pid_alive
+from experiments.direct_reciprocity.workspace import API_RECORDS, COMPARISON, CONFIGURATIONS, FRESH
 
 
 STATUS = {
@@ -139,7 +140,7 @@ def request_facts(root, directory, warnings):
 
 
 def collect_configuration(root, label, relative, warnings):
-    directory = root / "api_call/results" / relative
+    directory = root / API_RECORDS / relative
     manifest = read(root, directory / "manifest.json", warnings)
     api = manifest.get("api") or {}
     initial = request_facts(root, directory / "requests_initial", warnings)
@@ -203,6 +204,8 @@ def report(root: Path) -> str:
     root = root.resolve()
     warnings = []
     state = read(root, root / "RUN_STATUS.json", warnings)
+    if state.get("source_kind") == "historical_archive" or (root / "INPUT_MANIFEST.json").is_file():
+        raise ValueError("Use tools.check_archive for the offline paper workspace")
     configs = {label: collect_configuration(root, label, path, warnings)
                for label, path in CONFIGURATIONS.items()}
     totals = sum((cfg["combined"]["statuses"] for cfg in configs.values()), Counter())
@@ -225,7 +228,7 @@ def report(root: Path) -> str:
     finished = (state.get("status") == "passed" and state.get("full_workflow_complete") is True
                 and {"api_call", "analysis", "plot"}.issubset(completed_stages)
                 and all_responses and final_figures)
-    cross = root / "analysis/results/model_comparison_20260928/cross_model_mainline_data_reproduct.json"
+    cross = root / COMPARISON / "cross_model_mainline_data_reproduct.json"
     summary = read(root, cross, warnings) if all_responses and "analysis" in completed_stages else {}
     progress = 100. * completed / plan if plan else 0.
     timestamp = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S (UTC+8)")
@@ -233,7 +236,7 @@ def report(root: Path) -> str:
              "**复现结论：" + ("完整流程已完成。" if finished else "完整流程尚未完成；本报告仅反映当前落盘记录。") + "**", "",
              "本轮复现使用新的 API 响应和模拟对局，不使用历史数值替代结果。"
              "除原论文的静态方法示意图外，图表应由本工作区真实实验数据绘制。"
-             "由于两组实际调用同一物理模型，DeepSeek 与 Qwen 是实验配置标签，不代表两个独立模型。", "",
+             "DeepSeek 与 Qwen 是实验配置标签，实际模型以本轮冻结清单和请求记录为准。", "",
              "## 1. 实验设计与当前状态", "",
              "- 论文设计：20 个群体（种子 200–219），每群 12 个初始化策略，共 240 次初始化响应；"
              "每群选择排名 1、3、6 的父策略。四组配置分别在 Score、Accurate、Mismatched 条件下生成候选（每条件每父策略 2 次），"
@@ -422,52 +425,30 @@ def report(root: Path) -> str:
                           f"- {includes_zero}/{len(CONFIGURATIONS)} 组的 Raw Accurate−Mismatched 对比区间包含 0；"
                           "这不是两种条件等价的证明，仅表示本次区间未排除零差异。"])
         lines.extend(["", f"来源：{link(root, cross)}。论文表格及逐群体统计位于 `analysis/tables/` 和上述分析结果目录。",
-                      "两组配置实际使用同一模型，不能将此对比解读为真实 DeepSeek 模型与 Qwen 模型性能差异。"
                       "新模型、随机生成及推理配置变化均可能使数值与论文历史实验不同。"])
     else:
         lines.append("完整新响应及分析阶段尚未具备可引用的四组真实统计汇总；不报告论文历史值、模拟测试值或未经验证的估计。")
 
-    lines.extend(["", "## 6. 复现前发现的问题及对应修改", "",
-                  "| 问题 | 修改或处理 |",
-                  "|---|---|",
-                  "| 仓库根目录 `results/` 已清空，历史归档实验数据不可用，仅依靠原有离线复现脚本无法得到新结果。 | "
-                  "在 `reproduction/` 使用新 API 实验重新生成全部请求、策略、选择、H 结果与分析；不恢复或覆盖用户删除的历史结果。 |",
-                  "| DeepSeek OFF 的候选改进原走 `specificity.py`，DeepSeek ON 及 Qwen OFF/ON 原走 `paired_control.py`，"
-                  "相同科学流程分成多个入口。 | `specificity.py` 独立负责 freeze/initialize；新增统一的 `improve.py`，"
-                  "通过 `--provider`、`--mode`、`--source` 等参数控制 prepare/generate/select/holdout。"
-                  "`tools/run_fresh_reproduction.py` 使用统一入口；删除被替代的 `paired_control.py`、"
-                  "`tools/generate_api.sh`、`tools/plot.sh`，将必要函数整合到 `improve.py`，"
-                  "移除 `specificity.py` 的重复候选阶段。保留不同统计目的的分析模块。 |",
-                  "| 两个逻辑 provider 使用相同物理 Qwen 模型；若按逻辑 DeepSeek 传原生 DeepSeek thinking 参数，"
-                  "OFF/ON 的实验语义和 token 预算可能不匹配实际服务。 | 在 `condition_generation.py`、`run.py` 区分逻辑标签与物理模型家族，"
-                  "按物理 Qwen API 使用 `enable_thinking` 和适配的预算，保留逻辑 DeepSeek/Qwen 标签、独立冻结清单及原科学流程。"
-                  "当采用 Qwen 物理模型时，原生 DeepSeek ON 的 384,000 token 预算不直接用于 Qwen。"
-                  "`.env` 未修改，复现前后文件 SHA-256 校验一致。 |",
-                  "| Figure 2 原根据实际模型名生成标签，当两组 API 模型名相等时混淆实验组。 | "
-                  "修改 `figures/plot_results_three_figures.py`，保留 DeepSeek/Qwen 两个逻辑配置标签并区分 OFF/ON；不以相同实际模型名合并实验组。 |",
-                  "| 新样本收益的刻度精度变化导致 Figure 2(a) 左侧纵轴文字在固定画布上被裁切。 | "
-                  "绘图时根据实际渲染的纵轴标签边界自适应左侧留白，保持科学数值、图的物理尺寸及右侧面板不变；"
-                  "重新渲染并检查所有图件。 |",
-                  "| 本轮 Thinking ON 出现流在 EOF 时缺少 finish_reason，不能确认产生了完整策略。 | "
-                  "新增 `--retry-incomplete-stream` 显式恢复选项，只对专门识别的 EOF 不完整流进行有限重试；"
-                  "原请求、部分流及进度完整归档，避免把不完整结果当为有效或随意重试其他异常。 |",
-                  "| 新实验 runner 原将论文 Figure 2–7 导出为 fig1–6，另输出补充图，并遗漏论文 Figure 1。 | "
-                  "修正 `tools/run_fresh_reproduction.py` 的论文图编号和交付路径，统一使用 `plot/figures/figure1.*` 至 `figure7.*`，"
-                  "Figure 1 保留原固定方法图，Figure 2–7 使用新数据，最终清单明确图件依据。 |",
-                  "| 默认系统 Python 为 3.8，项目要求 3.12 及锁定依赖；默认 uv 缓存目录不可写。 | "
-                  "建立当前仓库内 `.venv`，使用 Python 3.12.11 和与项目匹配的固定依赖，验证导入来自当前仓库。"
-                  "网络受限环境的 DNS 解析也曾失败；实际 API 状态以本轮请求记录与运行日志为准。 |", "",
-                  "## 7. 验证情况及科学解释边界", "",
-                  "- 本轮初次重构相关测试 154 项全部通过，删除冗余入口后的生成回归 151 项通过，"
-                  "结构检查 22 项通过，流中断恢复相关测试 64 项通过，报告工具 2 项测试通过。另一次扩大范围的测试运行记录为 "
-                  "278 passed、1 skipped、7 failed；7 项失败均来自缺失的旧历史归档数据。上述为本轮开发阶段记录，不表示本报告重新执行了测试。",
-                  "- 独立的合成数据离线流程验证通过，仅验证工程链路；"
-                  "合成测试数据没有进入本轮 API 实验的数值统计，不能证明论文实验结论复现。",
-                  "- 本次采用用户指定的模型替换配置，并非比较真实的 DeepSeek 模型与 Qwen 模型；即使完整数据成功交付，"
-                  "也应按两套逻辑实验配置解释，不能以结果声称复现了原论文的跨模型数值差异。",
-                  "- 报告工具只读取当前新实验工作区，不发起 API 调用、不读取 `.env` 或渲染原始请求内容，"
-                  "不将未完成的图或数据标记为最终结果。", "",
-                  "## 8. 查看、恢复及重新生成报告", "",
+    lines.extend(["", "### 附录 E.2　可见推理中的报告来源及处理方式", ""])
+    recount = root / "analysis/cached_labels.json"
+    table = root / "analysis/appendix_e2.csv"
+    labels = read(root, recount, warnings)
+    if (labels.get("source_kind") == "fresh" and labels.get("files_judged") == 240
+            and labels.get("failed") == 0 and labels.get("threshold") == .4
+            and labels.get("confidence_gate") == .6 and useful_file(root, table)):
+        lines.append(f"当前实验的 DeepSeek ON 两组共 240 条标注已复计。"
+                     f"按组查看{link(root, table, '计数表')}和{link(root, recount, '详细统计')}。")
+    else:
+        lines.append("当前实验尚无按论文阈值完整复计的 240 条 Jev 标注。"
+                     "新样本需要单独标注，操作见仓库 README 的 Annotate new samples 小节。")
+
+    lines.extend(["", "## 6. 工作区与统计范围", "",
+                  "- 论文历史记录位于 `output/`，本报告只汇总当前新实验工作区。",
+                  "- API 调用可能在流式响应开始后才返回服务端错误。运行器归档失败记录后，在重试预算内降低并发并重试。",
+                  "- 模型名相同时，图表保留 DeepSeek、Qwen 及 OFF、ON 标签以区分四组样本，此时组间差异不能解释为不同模型的性能差异。",
+                  "- 父策略在某项测量中缺失时，分析仅在该指标中排除不可用的配对，并保留其他有效结果。",
+                  "- 当前实验的请求失败、重试、已完成步骤和可用样本均以本工作区记录为准。", "",
+                  "## 7. 查看、恢复及重新生成报告", "",
                   "- 完整流程状态：`RUN_STATUS.json`；各组原始记录：`api_call/results/`；阶段日志：`api_call/logs/`、`analysis/logs/`、`plot/logs/`。",
                   "- 在仓库根目录运行以下命令（使用当前 `.venv`）。已有成功请求会在原任务身份不变时复用；"
                   "若明确收到 HTTP 400 / Arrearage 欠费拒绝，程序当次停止；恢复账户计费状态后重新运行同一命令，"
@@ -483,9 +464,8 @@ def report(root: Path) -> str:
         except OSError:
             test_summary = None
         if test_summary:
-            at = lines.index("## 8. 查看、恢复及重新生成报告")
+            at = lines.index("## 7. 查看、恢复及重新生成报告")
             lines[at:at] = [f"- 最终回归测试：{test_summary[1]} 项通过、{test_summary[2]} 项主动排除"
-                           "（依赖已清空历史归档或可选记录的用例；另未执行归档专项测试模块）。"
                            f"详见 {link(root, test_log, 'TEST_RESULTS.log')}。", ""]
     return "\n".join(lines)
 
@@ -502,7 +482,7 @@ def write_report(root: Path) -> Path:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=ROOT / "reproduction", help="Fresh reproduction workspace")
+    parser.add_argument("--output", type=Path, default=FRESH, help="Fresh reproduction workspace")
     parser.add_argument("--watch", action="store_true", help="Refresh the report until the current workflow reaches a terminal status")
     parser.add_argument("--interval", type=float, default=60.0, help="Seconds between report refreshes")
     args = parser.parse_args()

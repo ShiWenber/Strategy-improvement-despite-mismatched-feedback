@@ -22,7 +22,7 @@ from .specificity_assets import (SCORE_ARMS, experiment_arms, SEEDS, RANKS, pane
 from .condition_generation import specification, write_arm_logs
 from ..config.load_env import api_environment, require_model
 
-DEFAULT_ROOT = 'results/feedback_specificity_v2'
+from .workspace import API_RECORDS, FRESH, OFF
 
 
 
@@ -418,7 +418,7 @@ def holdout_job(arg):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('stage', choices=['freeze', 'initialize'])
-    parser.add_argument('--output', default=DEFAULT_ROOT)
+    parser.add_argument('--output', default=FRESH / API_RECORDS / OFF)
     parser.add_argument('--workers', type=int, default=12)
     parser.add_argument('--api-workers', type=int, default=8)
     parser.add_argument('--env-file', type=Path, default=Path(__file__).resolve().parents[2] / '.env')
