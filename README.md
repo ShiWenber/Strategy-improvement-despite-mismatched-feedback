@@ -4,6 +4,36 @@ Code and archived records for *Strategy improvement despite mismatched feedback:
 
 This release includes Figures 1-7 and Tables I-V, with the appendix included in the same manuscript. Figure copies are in `assets/paper/`; the mapping below identifies their evidence and renderers.
 
+## How to cite
+
+The manuscript targets *Interface Focus* (Royal Society) and is cited below in its
+pre-acceptance `(submitted)` state. The marker is a citation convention for a paper
+under review; it is not a publication claim, and it does not assert that a version has
+been accepted or published. Replace this line with the final journal citation, volume,
+pages and DOI once the acceptance record is available.
+
+```text
+Wenbo Shi, Zhaoheng Cao, Xingjian Zhu, Zhen Wang, and Danyang Jia, "Strategy improvement despite mismatched feedback: evolving direct reciprocity with large language models," submitted to Interface Focus (2026) (submitted).
+```
+
+BibTeX:
+
+```bibtex
+@misc{shi2026directreciprocity,
+  author        = {Shi, Wenbo and Cao, Zhaoheng and Zhu, Xingjian and Wang, Zhen and Jia, Danyang},
+  title         = {Strategy improvement despite mismatched feedback: evolving direct reciprocity with large language models},
+  year          = {2026},
+  howpublished  = {Submitted to \emph{Interface Focus}},
+  note          = {Submitted (under review); not yet accepted or published},
+  url           = {https://github.com/ShiWenber/Strategy-improvement-despite-mismatched-feedback}
+}
+```
+
+Cite the archived code, data and reproduction instructions with the same reference so
+that the computational record stays linked to the manuscript. If you refer to a
+specific release, add the commit or archive identifier, and check
+`docs/reproduction/VALIDATION.md` for what the reproduction verifies.
+
 ## Reproduce the Paper
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then run from the repository root on Windows, Linux or macOS:
@@ -73,6 +103,7 @@ experiments/direct_reciprocity/figures/  Quantitative figure renderers
 tools/reproduce.py                 Cross-platform offline workflow
 tools/generate_api.sh              Explicit new API experiment
 tools/package_reproduction.py      Code/data release packaging
+tools/package_submission.py       Manuscript submission package for ScholarOne
 tests/                            Simulator, workflow and archive checks
 assets/paper/                     Latest-paper figure snapshots
 docs/reproduction/                Release validation and reproduction notes
@@ -212,3 +243,26 @@ Git history and unrelated experiments are excluded. Packaging refuses to replace
 existing ZIP; choose a new `--output` path for another release.
 
 When maintaining a later paper revision, rebuild the manuscript first and copy its figures with `uv run python -m tools.freeze_paper_snapshot --manuscript PATH`. This command copies figure files into `assets/paper/` after checking the compiled figure and table numbering.
+
+## Manuscript submission package
+
+`tools/package_submission.py` prepares the files for a ScholarOne upload, where every
+file must carry a file designation. It resolves the LaTeX dependency closure of
+`paper_interface_focus/main.tex` rather than listing files by hand, so the package
+cannot drift from the manuscript:
+
+```sh
+uv run python -m tools.package_submission
+```
+
+This writes `paper_interface_focus/build/submission/` containing the compiled PDF,
+`manuscript_tex_source.zip` (all `.tex`, `.bib`, `.bst` and `.cls` files the build
+reads), `manuscript_figures.zip` (the graphics the manuscript draws) and
+`submission_manifest.json`, which names the designation for each upload. Build the
+manuscript first; the script refuses to package a missing or empty PDF. The appendix
+is part of the main document, so no separate supplementary file is produced.
+
+ScholarOne's compiler often struggles with `tex` files and does not verify the
+compilation, so the PDF is uploaded as the main document and the sources are supplied
+separately. `tests/test_submission_package.py` extracts the archives and compiles them
+standalone to confirm the sources build on their own.
