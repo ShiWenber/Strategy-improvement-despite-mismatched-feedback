@@ -8,11 +8,35 @@ figures are in `assets/paper/`.
 
 ## Reproduce the paper offline
 
+### Prepare the paper data
+
+`output.7z` is the full archive of the original paper experiments. It contains
+recorded API responses, game outcomes, analyses, figures, logs and historical
+backups. Git LFS tracks the archive (about 212 MiB). The extracted `output/`
+directory and new experiments in `reproduction/` stay outside Git.
+
+Keep `output.7z` in the repository root beside this README. If a Git checkout
+contains only a small text pointer, install [Git LFS](https://git-lfs.com/)
+and run `git lfs pull --include="output.7z"` from the repository root.
+
+Extract once with 7-Zip from the repository root. Allow about 3 GiB of free
+space. Skip extraction if you already have the paper workspace or are using
+the [standalone ZIP](#release-bundle).
+
+```sh
+7z x output.7z
+```
+
+The archive already contains the top-level `output/` folder. Check that
+`output/INPUT_MANIFEST.json` and `output/analysis/results/` are directly
+under the repository root. In a graphical archive manager, choose **Extract Here**
+to avoid creating `output/output/`.
+
+### Run the offline workflow
+
 Install Python 3.12 and [uv](https://docs.astral.sh/uv/getting-started/installation/).
-Use the extracted paper bundle or put its `output/` directory beside this README.
-Git excludes both data workspaces. A code checkout alone lacks the paper data.
-The offline workflow needs no Git history, API credentials or network access once
-the dependencies are installed. It makes zero model requests and reuses recorded games.
+Once the data and dependencies are in place, reproduction uses the recorded
+games without network access, API credentials or new model calls.
 
 ```sh
 uv sync --locked
