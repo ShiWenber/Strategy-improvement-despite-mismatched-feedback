@@ -26,7 +26,7 @@ def main():
         stem += a.output_suffix
         with (a.output / (stem + '.csv')).open('w', newline='', encoding='utf-8') as f:
             csv.writer(f).writerows([headers, *rows])
-        lines = ['% Generated from archived full-precision records; current paper numbering.',
+        lines = ['% Filenames follow the archive manifest. See the README for current manuscript numbers.',
                  r'\begin{tabular}{' + 'l' + 'r' * (len(headers) - 1) + '}',
                  r'\toprule', ' & '.join(headers) + r' \\', r'\midrule']
         lines += [' & '.join(map(str, row)) + r' \\' for row in rows]
@@ -93,7 +93,7 @@ def main():
                *([data.get('unavailable', {}).get(setting, 0) for setting in ('default', 'noise01', 'long', 'behavior')]
                  if score_missing else [])]
               for config, data in score.items()])
-    print('Exported manuscript tables I-V and additional evidence as CSV and TeX')
+    print('Exported manuscript tables I, II, IV, V and VI plus additional evidence as CSV and TeX')
 
 
 if __name__ == '__main__':

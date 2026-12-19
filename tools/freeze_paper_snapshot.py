@@ -15,8 +15,14 @@ FIGURES = [
     (6, "fig_policies", "figure5"),
     (7, "fig_mismatch_distance", "if_mismatch_distance"),
 ]
-TABLES = [("I", "tab_selectors"), ("II", "tab_probe"), ("III", "tab_decomposition"),
-          ("IV", "tab_sensitivity"), ("V", "tab_mismatch_distance_sensitivity")]
+TABLES = [
+    ("I", "tab_selectors"),
+    ("II", "tab_probe"),
+    ("III", "tab_generation_configurations"),
+    ("IV", "tab_decomposition"),
+    ("V", "tab_sensitivity"),
+    ("VI", "tab_mismatch_distance_sensitivity"),
+]
 
 
 def main():

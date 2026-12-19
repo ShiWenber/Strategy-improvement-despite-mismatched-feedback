@@ -13,6 +13,8 @@ No holdout result enters the distance definition.
 from __future__ import annotations
 
 import argparse
+from collections import defaultdict
+from functools import lru_cache
 from .records import read_json, write_json
 from .workspace import DISTANCE, OFF, ON, PAPER, RECORDS
 import json
@@ -310,34 +312,25 @@ def _pearson_rows(xs, ys):
     return np.where(den > 1e-12, num / np.where(den > 1e-12, den, 1.0), np.nan)
 
 
-_RESAMPLE_CACHE = {}
+@lru_cache(maxsize=4)
+def _resample_matrices(seeds, n_bootstrap, seed):
+    """Group bootstrap replicates by their actual number of retained pairs.
 
-
-def _resample_matrix(seeds, n, n_bootstrap, seed):
-    """Cluster bootstrap index matrix, shape (n_bootstrap, n_clusters * width).
-
-    Populations are resampled with replacement and *every* member of a chosen
-    population is carried along, so the 20 populations stay the independent unit.
-    Clusters are padded to equal width by repeating their last member; the frozen
-    design has exactly three parents per population, so padding is inert.
+    Each draw of a population contributes all its retained pairs exactly once.
+    Grouping by length allows row-wise statistics without padding short clusters.
     """
-    key = (tuple(seeds), n, n_bootstrap, seed)
-    if key in _RESAMPLE_CACHE:
-        return _RESAMPLE_CACHE[key]
-    rng = np.random.default_rng(seed)
-    keys = sorted(set(seeds))
-    index = {k: np.array([i for i, s in enumerate(seeds) if s == k]) for k in keys}
-    sizes = [len(index[k]) for k in keys]
-    width = max(sizes)
-    lookup = np.zeros((len(keys), width), dtype=int)
-    for i, k in enumerate(keys):
-        members = index[k]
-        lookup[i, :] = members[-1]          # pad by repeating the last member
-        lookup[i, :len(members)] = members
-    chosen = rng.integers(0, len(keys), size=(n_bootstrap, len(keys)))
-    matrix = lookup[chosen].reshape(n_bootstrap, len(keys) * width)
-    _RESAMPLE_CACHE[key] = (matrix, sizes, width, len(keys))
-    return _RESAMPLE_CACHE[key]
+    seeds = np.asarray(seeds)
+    members = [np.flatnonzero(seeds == key) for key in np.unique(seeds)]
+    k = len(members)
+    chosen = np.random.default_rng(seed).integers(0, k, size=(n_bootstrap, k))
+    if len({len(group) for group in members}) == 1:
+        return (np.stack(members)[chosen].reshape(n_bootstrap, -1),)
+
+    by_length = defaultdict(list)
+    for draw in chosen:
+        indices = np.concatenate([members[i] for i in draw])
+        by_length[len(indices)].append(indices)
+    return tuple(np.stack(group) for group in by_length.values())
 
 
 def _leave_one_cluster_out(feature, outcome, seeds):
@@ -382,10 +375,12 @@ def cluster_bootstrap(feature, outcome, seeds, n=20000, seed=2026093002):
     bootstrap preserves the feature-outcome pairing within each population.
     """
     x, y = np.asarray(feature, float), np.asarray(outcome, float)
-    matrix, _, _, _ = _resample_matrix(tuple(seeds), len(seeds), n, seed)
-    xs, ys = x[matrix], y[matrix]
-    pearsons = _pearson_rows(xs, ys)
-    spearmans = _pearson_rows(_rank_rows(xs), _rank_rows(ys))
+    pearsons, spearmans = [], []
+    for matrix in _resample_matrices(tuple(seeds), n, seed):
+        xs, ys = x[matrix], y[matrix]
+        pearsons.append(_pearson_rows(xs, ys))
+        spearmans.append(_pearson_rows(_rank_rows(xs), _rank_rows(ys)))
+    pearsons, spearmans = np.concatenate(pearsons), np.concatenate(spearmans)
     ok_p, ok_s = np.isfinite(pearsons), np.isfinite(spearmans)
     return {'pearson_ci95': [float(np.quantile(pearsons[ok_p], .025)), float(np.quantile(pearsons[ok_p], .975))]
             if ok_p.any() else None,
@@ -411,8 +406,9 @@ def tertile_table(rows, distance_key, outcome_key):
 
 def _mean_ci(values, seeds, n=20000, seed=2026093003):
     values = np.asarray(values, float)
-    matrix, _, _, _ = _resample_matrix(tuple(seeds), len(seeds), n, seed)
-    samples = values[matrix].mean(axis=1)
+    # Every replicate has equal weight even when its pair count varies.
+    samples = np.concatenate([values[matrix].mean(axis=1)
+                              for matrix in _resample_matrices(tuple(seeds), n, seed)])
     return [float(np.quantile(samples, .025)), float(np.quantile(samples, .975))]
 
 

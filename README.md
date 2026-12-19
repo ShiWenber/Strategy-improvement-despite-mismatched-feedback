@@ -2,7 +2,8 @@
 
 Code and reproduction instructions for *Strategy improvement despite mismatched feedback: evolving direct reciprocity with large language models*.
 
-The offline workflow reproduces Figures 1–7, Tables I–V and the appendix analyses.
+The offline workflow reproduces Figures 1–7 and Tables I, II and IV–VI, including the 95% intervals in Table VI.
+Table III reports the API settings recorded during candidate generation.
 The [paper mapping](#paper-mapping) lists the evidence and renderers. Original
 figures are in `assets/paper/`.
 
@@ -75,9 +76,9 @@ a paper workspace with the standard layout, use `tools.check_archive --output PA
 | `output/INPUT_MANIFEST.json` | SHA-256 inventory for paper inputs, frozen references and figure assets, plus the saved table cells |
 | `output/api_call/results/` | Full archive only. Recorded requests, programs, selection and evaluation records |
 | `output/analysis/results/` | Paper inputs, frozen statistical summaries and recalculated `*_reproduct` JSON and CSV files |
-| `output/analysis/docs/direct_reciprocity/mismatch_distance/` | Recomputed distance analyses for Figure 7 and Table V |
-| `output/analysis/reference/` | Distance regression baselines saved from the existing offline run before the workspace change |
-| `output/analysis/tables/` | Tables I–V and three additional evidence tables in CSV and TeX |
+| `output/analysis/docs/direct_reciprocity/mismatch_distance/` | Recomputed distance analyses for Figure 7 and Table VI |
+| `output/analysis/reference/` | Frozen distance and sensitivity results for both Thinking modes |
+| `output/analysis/tables/` | Tables I, II and IV–VI and three additional evidence tables in CSV and TeX |
 | `output/plot/figures/` | Figures 1–7 in PNG and PDF, plus SVG for Figures 2–7 |
 | `output/plot/FIGURES_MANIFEST.json` | Source and file list for each figure |
 | `output/RUN_REPORT.json` | Commands and exit codes for the latest standard full run or analysis |
@@ -95,7 +96,7 @@ uv run python -m tools.reproduce --steps plot
 The input audit checks file names and hashes without writing files.
 `tools.check_archive` also compares the recomputed figures' source statistics
 at an absolute tolerance of `1e-12`, verifies the table cells and checks the figure
-files. The two distance baselines record an earlier offline recomputation because
+files. The two distance baselines were recomputed from the recorded inputs because
 the original full-precision distance JSON files were unavailable. The full local
 workspace adds request checks using `output/api_call/INPUT_MANIFEST.json`.
 
@@ -123,17 +124,24 @@ and run `uv run pytest`. Tests requiring an uninstalled dataset are skipped.
 | Figure 7 | `fig_mismatch_distance` | Frozen 36-feature parent-donor and within-population distances. `mismatch_distance` -> `figures.plot_mismatch_distance` |
 | Table I | `tab_selectors` | Fixed S1/S2/S3 protocol: scoring source, opponents, repeats, games and weights |
 | Table II | `tab_probe` | Fixed F-prime probe parameters |
-| Table III | `tab_decomposition` | S3 B-minus-N under noise and longer matches, `role_analysis` |
-| Table IV | `tab_sensitivity` | Raw Accurate/Mismatched gains under noise and longer matches, `specificity_analysis` |
-| Table V | `tab_mismatch_distance_sensitivity` | Raw matching contrasts after excluding the 20 closest parent-donor pairs, `mismatch_distance` |
-| Appendix E.1 | Figure 7 and Table V | Parent–donor distances and sensitivity to excluding the closest pairs |
-| Appendix E.2 | pp. 18–19 | DeepSeek ON report-origin and handling counts from saved Jev annotations. See `output/analysis/appendix_e2.csv` |
+| Table III | `tab_generation_configurations` | API aliases, output token limits, thinking settings and reasoning effort from `arm_logs/`. The caption reports temperature 1 for all four configurations. Collection dates (UTC+8) appear below the table. |
+| Table IV | `tab_decomposition` | S3 B-minus-N under noise and longer matches, `role_analysis` → `tableIII_selection` |
+| Table V | `tab_sensitivity` | Raw Accurate/Mismatched gains under noise and longer matches, `specificity_analysis` → `tableIV_sensitivity` |
+| Table VI | `tab_mismatch_distance_sensitivity` | Raw Accurate minus Mismatched payoff gains for the 40 remaining pairs after excluding the 20 closest parent–donor pairs. `mismatch_distance` → `tableV_distance` |
+| Appendix D.1 | Figure 7 and Table VI | Parent–donor distances and sensitivity to excluding the closest pairs |
+| Appendix D.2 | p. 20 | DeepSeek ON report-origin and handling counts from saved Jev annotations. See `output/analysis/appendix_e2.csv` |
+
+For Table VI, the 20 populations contribute one, two or three retained pairs each.
+Each of 20,000 bootstrap replicates (seed `2026093003`) draws 20 populations with
+replacement and includes all retained pairs from each draw. The replicate mean
+divides the sum of the paired differences by the actual number of pairs drawn.
+The 2.5th and 97.5th percentiles of these means give the interval in each mode.
 
 The renderers follow the latest panel structure. Figure 3 places payoff panels on the left and behaviour panels on the right; Figure 4 has two panels; Figure 6a shows policy means without confidence intervals, and Figure 6b retains the decomposition intervals. The paper's exact graphic files are preserved under `assets/paper/` for comparison. Numerical reproduction uses the full-precision archives; exported file bytes can vary with PDF metadata, fonts and platform.
 
 Plot sample counts, population seeds, result annotations and numeric axis limits are derived from the selected inputs. Rendering does not require a contrast interval to cross zero or a fixed number of improved pools. Equal-payoff selections are displayed when present, and constant candidate samples use their histogram without an unidentified KDE. Palette, physical layout, unit conversions and prespecified statistical-method parameters remain explicit configuration. Regression coverage is in `tests/test_data_driven_figures.py`.
 
-Older supplementary opponent and behaviour plots, primary-test tables, Score tables and the unused generation-configuration table are not numbered as figures or tables of the compiled manuscript. Score remains required because it appears in Figure 2.
+The CSV and TeX exports retain the filenames in `INPUT_MANIFEST.json`, which predate the addition of Table III. The full archive contains the original requests for Table III under `output/api_call/results/`. Older supplementary opponent and behaviour plots, primary-test tables and Score tables are unnumbered. Score remains required because it appears in Figure 2.
 
 ## Experimental Records
 
