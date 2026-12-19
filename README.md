@@ -149,11 +149,11 @@ All four configurations now use the same strategy-improvement entry point,
 `experiments.direct_reciprocity.improve`, distinguished by `--provider` and
 `--mode`. Population initialization remains separate. The API identifiers below
 describe historical paper records, not the model aliases in the user's current
-`.env`.
+`.env`. All four configurations used temperature 1 for candidate generation.
 
 | Configuration | Records | Generation script | API identifier / recorded settings |
 | --- | --- | --- | --- |
-| DeepSeek OFF | `output/analysis/results/feedback_specificity_v2/` | `improve all --provider deepseek --mode off` (after `specificity freeze` and `initialize`) | `deepseek-flash`, temperature 1, thinking disabled, 6,000 output tokens |
+| DeepSeek OFF | `output/analysis/results/feedback_specificity_v2/` | `improve all --provider deepseek --mode off` (after `specificity freeze` and `initialize`) | `deepseek-flash`, thinking disabled, 6,000 output tokens |
 | DeepSeek ON | `output/analysis/results/feedback_specificity_thinking_384k_20260923/` | `improve all --provider deepseek --mode on --source ...` | `deepseek-flash`, thinking enabled, high effort, 384,000 output tokens |
 | Qwen OFF | `output/analysis/results/qwen3_8/off/` | `improve all --provider qwen --mode off --source ...` | `qwen3.8-flash`, thinking disabled, 6,000 output tokens |
 | Qwen ON | `output/analysis/results/qwen3_8/on/` | `improve all --provider qwen --mode on --source ...` | `qwen3.8-flash`, thinking enabled, high effort, 131,072 output tokens |

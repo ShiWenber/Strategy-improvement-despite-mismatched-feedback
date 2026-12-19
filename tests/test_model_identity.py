@@ -134,6 +134,18 @@ def test_plot_labels_use_recorded_models_before_environment(monkeypatch):
     assert plots.display_models(missing) == plots.DEFAULT_DISPLAY_MODELS
 
 
+def test_only_paper_archive_expands_the_recorded_deepseek_alias():
+    manifests = {'deepseek_off': {'model': 'deepseek-flash'},
+                 'deepseek_on': {'api': {'model': 'deepseek-flash'}},
+                 'qwen_off': {'model': 'qwen3.8-flash'},
+                 'qwen_on': {'model': 'qwen3.8-flash'}}
+    assert plots.display_models(manifests)['DeepSeek'] == 'deepseek-flash'
+    for name in ('deepseek_off', 'deepseek_on'):
+        manifests[name]['archive_projection'] = {'date': '2026-10-05'}
+    assert plots.display_models(manifests)['DeepSeek'] == 'deepseek-v4.1-flash'
+    assert manifests['deepseek_off']['model'] == 'deepseek-flash'
+
+
 @pytest.mark.parametrize('provider', ['deepseek', 'qwen'])
 @pytest.mark.parametrize('mode', ['off', 'on'])
 def test_qwen_physical_backend_uses_native_qwen_settings_but_keeps_logical_provider(provider, mode):

@@ -21,6 +21,14 @@ LEGEND_FONT = 8.5
 WIDTH = 175 / 25.4
 
 
+def shade_payoff_rows(ax, positions):
+    """Alternate pale blue and white rows, starting with the top category."""
+    for y in positions[::2]:
+        ax.axhspan(y - .5, y + .5, color='#F3F5F7', zorder=0)
+    for first, second in zip(positions, positions[1:]):
+        ax.axhline((first + second) / 2, color='#E1E5E9', linewidth=.5, zorder=0)
+
+
 def save_figure(fig, stem, output_dir, *, dpi=600):
     """Export a figure without running layout audits or writing QA reports."""
     directory = Path(output_dir)

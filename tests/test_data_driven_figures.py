@@ -117,10 +117,31 @@ def test_main_figures_accept_changed_outcomes_and_population_counts(tmp_path, mo
     assert main.SEEDS == seeds
     assert cross['DeepSeek/OFF']['raw_accurate_minus_mismatched']['ci95'][0] > 0
     fig = main.figure2(cross, pairs)
-    heading = next(text.get_text() for text in fig.texts if 'population pairs' in text.get_text())
-    assert f'{count * len(main.ORDER)} of {count * len(main.ORDER)}' in heading
+    assert fig._results_headings[2].get_text() == '(c) Same-pool selection'
+    assert fig.axes[0].get_ylabel() == fig.axes[2].get_ylabel() == 'Payoff gain vs parent'
+    assert fig.axes[1].get_xlabel() == 'Raw Accurate − Mismatched'
+    for ax in fig.axes[:6]:
+        assert_y_ticks(ax)
+    for ax in fig.axes[2:6]:
+        assert sum(line.get_zorder() == 2 for line in ax.lines) == count
     assert fig.axes[0].get_ylim()[1] > .9
     assert_intervals_visible(fig)
+
+
+def test_matching_panels_align_and_keep_legends_outside_the_data(tmp_path, monkeypatch):
+    source_fixture(tmp_path, monkeypatch, 3)
+    cross, pairs, _, _ = main.load()
+    fig = main.figure2(cross, pairs)
+    bars, contrasts = fig.axes[:2]
+    assert contrasts.bbox.intervaly == pytest.approx(bars.bbox.intervaly)
+    assert contrasts.get_ylim() == pytest.approx((len(main.ORDER) - .5, -.5))
+    renderer = fig.canvas.get_renderer()
+    for _, owner, *_ in fig._results_legend_specs[:2]:
+        assert owner.get_legend().get_window_extent(renderer).y0 > bars.bbox.y1
+    # Panel (c) keeps the two mean markers, without a row of numbers below.
+    assert all(text.get_position()[1] > fig.axes[2].get_position().y0 for text in fig.texts)
+    for ax in fig.axes[2:6]:
+        assert {line.get_marker() for line in ax.lines} >= {'o', 's'}
 
 
 def test_shared_api_alias_keeps_provider_groups_distinct(tmp_path, monkeypatch):
@@ -144,13 +165,23 @@ def test_shared_api_alias_keeps_provider_groups_distinct(tmp_path, monkeypatch):
     assert fig.axes[0].yaxis.label.get_window_extent(fig.canvas.get_renderer()).x0 >= fig.bbox.x0
 
 
-def test_paired_heading_updates_when_selection_does_not_improve(tmp_path, monkeypatch):
+def assert_y_ticks(ax):
+    assert ax.spines['left'].get_visible()
+    ticks = ax.yaxis.get_major_ticks()
+    assert ticks and all(t.tick1line.get_visible() and t.tick1line.get_markersize() > 0
+                         for t in ticks)
+
+
+def test_paired_panel_shows_decreases_without_a_result_in_the_title(tmp_path, monkeypatch):
     source_fixture(tmp_path, monkeypatch, 3)
     cross, pairs, _, _ = main.load()
     for row in pairs.values():
         row['S3'] = row['raw'] - 1
     fig = main.figure2(cross, pairs)
-    assert any('0 of 12 population pairs' in text.get_text() for text in fig.texts)
+    assert fig._results_headings[2].get_text() == '(c) Same-pool selection'
+    for ax in fig.axes[2:6]:
+        for line in (line for line in ax.lines if line.get_zorder() == 2):
+            assert np.diff(line.get_ydata()).item() == pytest.approx(-1)
     assert min(ax.get_ylim()[0] for ax in fig.axes[2:6]) < -.6
 
 
@@ -159,7 +190,24 @@ def test_main_opponent_and_behavior_axes_follow_input_intervals(tmp_path, monkey
     fig = main.figure3(opponents, behavior)
     assert len(fig.axes[0].get_yticklabels()) == len(opponents['families'])
     assert fig.axes[0].get_xlim()[1] > 1.5
-    assert fig.axes[-1].get_ylim()[1] > 65
+    behavior_axes = [ax for ax in fig.axes if ax.axison and ax.get_ylabel()]
+    assert behavior_axes[-1].get_ylim()[1] > 65
+    assert [ax.get_xlabel() for ax in fig.axes if ax.get_xlabel()] == ['Payoff'] * 4
+    assert all(ax.spines['left'].get_visible() for ax in fig.axes if ax.get_xlabel() == 'Payoff')
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    title_gaps = []
+    for left, right, legend_axis in (fig.axes[:3], fig.axes[3:6]):
+        legend = legend_axis.get_legend().get_window_extent(renderer)
+        assert (legend.x0 + legend.x1) / 2 == pytest.approx((left.bbox.x0 + right.bbox.x1) / 2)
+        title_gaps.append(legend.y0 - left.title.get_window_extent(renderer).y1)
+    assert title_gaps[0] == pytest.approx(title_gaps[1])
+    for payoff_spec, behavior_spec in zip(fig._results_legend_specs[:2], fig._results_legend_specs[2:]):
+        payoff_legend = payoff_spec[1].get_legend().get_window_extent(renderer)
+        behavior_legend = behavior_spec[1].get_legend().get_window_extent(renderer)
+        assert behavior_legend.intervaly == pytest.approx(payoff_legend.intervaly)
+    for ax in behavior_axes:
+        assert_y_ticks(ax)
     assert_intervals_visible(fig)
 
 
@@ -261,15 +309,28 @@ def test_distance_display_follows_pair_count_and_scale():
     assert_intervals_visible(fig)
 
 
-def test_selector_axes_and_titles_use_recorded_values(tmp_path, monkeypatch):
+def test_selectors_show_both_modes_and_conditions_on_one_scale(tmp_path, monkeypatch):
     _, reports, _, _ = source_fixture(tmp_path, monkeypatch, 3)
+    reports['DeepSeek/ON']['selected']['S3/mismatched']['metrics']['default'] = statistic([-1.2])
     saved = []
     monkeypatch.setattr(camera, 'save', lambda fig, index: saved.append(fig))
-    camera.make_figure3(reports['DeepSeek/OFF'], reports['DeepSeek/ON'], {'S1': 9, 'S2': 11, 'S3': 13})
+    camera.make_figure3(reports['DeepSeek/OFF'], reports['DeepSeek/ON'])
     fig, = saved
-    assert '(9)' in fig.axes[0].get_title(loc='left')
-    assert all(ax.get_xlim()[1] > .9 for ax in fig.axes)
-    assert_intervals_visible(fig)
+    assert_panel_legends_fit(fig)
+    assert [ax.get_title(loc='left') for ax in fig.axes] == ['(a) S1', '(b) S2', '(c) S3']
+    assert [label.get_text() for label in fig.axes[0].get_yticklabels()] == ['Thinking OFF', 'Thinking ON']
+    for ax, rule in zip(fig.axes, ('S1', 'S2', 'S3')):
+        assert ax.get_subplotspec().get_gridspec().get_geometry() == (1, 3)
+        band, = ax.patches
+        assert band.get_facecolor() == matplotlib.colors.to_rgba('#F3F5F7')
+        assert (band.get_y(), band.get_height()) == (-.5, 1.)
+        assert ax.spines['left'].get_visible()
+        assert ax.get_xlabel() == 'Payoff'
+        assert ax.get_xlim() == fig.axes[0].get_xlim()
+        assert ax.get_xlim()[0] < -1.25 and ax.get_xlim()[1] > .95
+        expected = [reports[mode]['selected'][f'{rule}/{arm}']['metrics']['default']['mean']
+                    for mode in ('DeepSeek/OFF', 'DeepSeek/ON') for arm in camera.ARMS]
+        assert [c.get_offsets()[0, 0] for c in ax.collections] == pytest.approx(expected)
 
 
 def test_policy_axes_cover_new_means_and_intervals(monkeypatch):
@@ -282,6 +343,12 @@ def test_policy_axes_cover_new_means_and_intervals(monkeypatch):
     monkeypatch.setattr(camera, 'save', lambda fig, index: saved.append(fig))
     camera.make_figure5({'summaries': rows})
     fig, = saved
+    assert fig.axes[0].spines['left'].get_visible()
+    assert fig.axes[1].spines['left'].get_visible()
+    assert all(line.get_visible() and line.get_linestyle() == '-'
+               for line in fig.axes[1].get_xgridlines())
+    assert all(line.get_transform() is not fig.axes[1].get_xaxis_transform()
+               for line in fig.axes[1].lines)
     assert fig.axes[0].get_ylim()[0] < -1 and fig.axes[0].get_ylim()[1] > 1
     assert fig.axes[1].get_xlim()[1] > 2
     assert_intervals_visible(fig)

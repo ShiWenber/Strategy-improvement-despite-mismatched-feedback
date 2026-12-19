@@ -17,7 +17,7 @@ from matplotlib.colors import to_hex, to_rgb
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 import numpy as np
-from .results_plot_style import save_figure, apply_style, panel_heading, panel_legend, BLUE, ORANGE, DARK, GREY, GREEN
+from .results_plot_style import save_figure, apply_style, panel_heading, panel_legend, shade_payoff_rows, BLUE, ORANGE, DARK, GREY, GREEN
 from .plot_data import fit_axis, interval_values, draw_intervals, finite_values
 INPUTS = {}
 ORDER = ['DeepSeek/OFF', 'DeepSeek/ON', 'Qwen/OFF', 'Qwen/ON']
@@ -69,6 +69,10 @@ def display_models(manifests):
     # The underlying model IDs remain recorded in each frozen manifest.
     if len(set(labels.values())) < len(labels):
         return {provider: provider for provider in labels}
+    # Only the archived paper runs have a documented expansion of this API alias.
+    if labels['DeepSeek'] == 'deepseek-flash' and all(
+            manifests[cell].get('archive_projection') for cell in ('deepseek_off', 'deepseek_on')):
+        labels['DeepSeek'] = DEFAULT_DISPLAY_MODELS['DeepSeek']
     return labels
 
 
@@ -117,8 +121,9 @@ def clean(ax, direction='x', zero=True):
             ax.axvline(0, color='#888888', linewidth=0.7, zorder=1)
         else:
             ax.axhline(0, color='#888888', linewidth=0.7, zorder=1)
-    ax.tick_params(axis='y', length=0, pad=5)
-    ax.spines['left'].set_visible(False if direction == 'x' else True)
+    numeric_y = direction == 'y'
+    ax.tick_params(axis='y', left=numeric_y, direction='out', pad=3.5 if numeric_y else 5)
+    ax.spines['left'].set_visible(numeric_y)
 
 def point_interval(ax, row, y, color, marker, key='ci95', fill=True):
     mean, (low, high) = (row['mean'], row[key])
@@ -136,12 +141,16 @@ def register_style(fig, headings, legend_specs):
 def figure2(cross, pairs):
     apply_style()
     fig = plt.figure(figsize=(WIDTH, HEIGHT), facecolor='white')
-    axa = fig.add_axes([0.105, 0.605, 0.40, 0.30])
-    axb = fig.add_axes([0.72, 0.605, 0.26, 0.30])
+    # Keep the data areas level. Each legend sits above its own axes.
+    bottom, height = 0.580, 0.235
+    axa = fig.add_axes([0.105, bottom, 0.40, height])
+    axb = fig.add_axes([0.72, bottom, 0.26, height])
     count = len(ORDER)
-    axb.set_ylim(count - .45, -1.35)
+    axb.set_ylim(count - .5, -.5)
     axb.set_yticks(range(count), [f'{DISPLAY_MODELS[model]}\n{mode}' for model, mode in (cell.split('/') for cell in ORDER)])
     clean(axb)
+    axb.spines['left'].set_visible(True)
+    axb.tick_params(axis='y', left=True, pad=3.5)
     for key, offset in zip(GAIN_KEYS, [-0.325, -0.215, -0.055, 0.055, 0.215, 0.325]):
         stage, arm = key.split('_')
         color = GAIN_COLORS[arm][stage == 's3']
@@ -156,26 +165,25 @@ def figure2(cross, pairs):
         point_interval(axb, cross[cell]['raw_accurate_minus_mismatched'], index, DARK, 'o')
     axa.set_xlim(-.55, count - .45)
     fit_axis(axa, interval_values([cross[cell][key] for cell in ORDER for key in GAIN_KEYS]),
-             axis='y', include_zero=True)
+             axis='y', include_zero=True, nbins=5)
     axa.set_xticks(range(count), [cell.split('/')[1] for cell in ORDER])
     for model, center in [('DeepSeek', 0.5), ('Qwen', 2.5)]:
-        axa.text(center, -0.286, DISPLAY_MODELS[model], transform=axa.get_xaxis_transform(),
+        axa.text(center, -0.24, DISPLAY_MODELS[model], transform=axa.get_xaxis_transform(),
                  ha='center', va='top', fontsize=8.5)
     clean(axa, 'y')
-    axa.set_ylabel('Payoff gain per round\nvs parent')
-    fit_axis(axb, interval_values([cross[cell]['raw_accurate_minus_mismatched'] for cell in ORDER]),
-             include_zero=True)
-    axb.set_xlabel('Raw Accurate − Mismatched\n(payoff per round)')
-    above = sum(np.count_nonzero(pairs[cell]['S3'] > pairs[cell]['raw']) for cell in ORDER)
-    total = sum(len(pairs[cell]['raw']) for cell in ORDER)
-    headings = [panel_heading(fig, 'a', 'Information conditions', 0.025, 0.947),
+    gain_label = 'Payoff gain vs parent'
+    axa.set_ylabel(gain_label)
+    contrasts = interval_values([cross[cell]['raw_accurate_minus_mismatched'] for cell in ORDER])
+    extent = np.max(np.abs(contrasts))
+    fit_axis(axb, [-extent, extent])
+    axb.set_xlabel('Raw Accurate − Mismatched', labelpad=6)
+    headings = [panel_heading(fig, 'a', 'Three information conditions', 0.025, 0.947),
                 panel_heading(fig, 'b', 'Correct report matching', 0.535, 0.947),
-                panel_heading(fig, 'c', f'Same-pool selection: S3 above Raw in {above} of {total} population pairs', 0.025, 0.470)]
-    axb.text(1, 1.01, 'Accurate higher →', transform=axb.transAxes, ha='right', fontsize=8.5, color='#505050')
+                panel_heading(fig, 'c', 'Same-pool selection', 0.025, 0.450)]
     lefts = [0.165, 0.3775, 0.59, 0.8025]
     pair_values = np.concatenate([finite_values(row[stage]) for row in pairs.values() for stage in ('raw', 'S3')])
     for i, (cell, left) in enumerate(zip(ORDER, lefts)):
-        ax = fig.add_axes([left, 0.110, 0.1775, 0.235])
+        ax = fig.add_axes([left, 0.065, 0.1775, 0.260])
         row = pairs[cell]
         for raw, s3 in zip(row['raw'], row['S3']):
             ax.plot([0, 1], [raw, s3], color='#C1C1C1', linewidth=0.65, alpha=0.8, zorder=2)
@@ -183,33 +191,28 @@ def figure2(cross, pairs):
         ax.plot([0], [means[0]], marker='o', color=GREY, markerfacecolor='white', markersize=6, zorder=5)
         ax.plot([1], [means[1]], marker='s', color=DARK, markersize=5.5, zorder=5)
         ax.set_xlim(-0.22, 1.22)
-        fit_axis(ax, pair_values, axis='y', include_zero=True)
+        fit_axis(ax, pair_values, axis='y', include_zero=True, nbins=8, headroom=.04)
         ax.set_xticks([0, 1], ['Raw', 'S3'])
         if i == 0:
-            ax.set_ylabel('Payoff gain per round vs parent')
+            ax.set_ylabel(gain_label)
         else:
             ax.tick_params(labelleft=False)
-            ax.spines['left'].set_visible(False)
         clean(ax, 'y')
         model, mode = cell.split('/')
         ax.set_title(f'{DISPLAY_MODELS[model]}\n{mode}', fontsize=9, pad=5)
-        fig.text(left + 0.08875, 0.04, f'{means[0]:+.3f} / {means[1]:+.3f}', ha='center', fontsize=8.5, color=DARK)
-    # Keep the six-entry legend in a header band, clear of all error bars.
-    axa.set_position([0.105, 0.605, 0.40, 0.210])
     a_legend_ax = fig.add_axes([0.105, 0.825, 0.40, 0.112], frameon=False)
-    a_legend_ax.set_axis_off()
-    a_legend_ax.set_xticks([])
-    a_legend_ax.set_yticks([])
-    c_legend_ax = fig.add_axes([0.105, 0.415, 0.875, 0.050], frameon=False)
-    c_legend_ax.set_axis_off()
-    c_legend_ax.set_xticks([])
-    c_legend_ax.set_yticks([])
+    b_legend_ax = fig.add_axes([0.72, 0.835, 0.26, 0.065], frameon=False)
+    c_legend_ax = fig.add_axes([0.105, 0.395, 0.875, 0.050], frameon=False)
+    for legend_ax in (a_legend_ax, b_legend_ax, c_legend_ax):
+        legend_ax.set_axis_off()
+        legend_ax.set_xticks([])
+        legend_ax.set_yticks([])
     register_style(fig, headings, [
         ('a', a_legend_ax,
          [Patch(facecolor=GAIN_COLORS[arm][index]) for index in range(2) for arm in GAIN_CONDITIONS],
          [f'{stage}-{arm.capitalize()}' for stage in ['Raw', 'S3'] for arm in GAIN_CONDITIONS], 2),
-        ('b', axb, [Line2D([], [], color=DARK, marker='o', lw=0)],
-         ['Contrast'], 1),
+        ('b', b_legend_ax, [Line2D([], [], color=DARK, marker='o', lw=0)],
+         ['Mean contrast'], 1),
         ('c', c_legend_ax, [Line2D([], [], color=GREY, marker='o', markerfacecolor='white', lw=0),
                           Line2D([], [], color=DARK, marker='s', lw=0),
                           Line2D([], [], color='#C1C1C1', lw=.65)],
@@ -242,40 +245,51 @@ def figure3(opponents, behavior):
         opponents['configs'][config]['summaries'][stage][arm][family]
         for config in ('non_thinking', 'thinking') for stage in ('raw', 'S3')
         for arm in ARMS for family in families], 'ci95_exploratory_unadjusted')
-    for panel, stage, bottom, heading_y, legend_bottom, title in [
-        ('a', 'raw', 0.59, 0.96, 0.905, 'Raw candidates'),
-        ('b', 'S3', 0.09, 0.48, 0.425, 'S3 outputs'),
+    payoff_columns = [('non_thinking', 'OFF', 0.135), ('thinking', 'ON', 0.395)]
+    payoff_width = 0.235
+    payoff_left = payoff_columns[0][2]
+    payoff_span = payoff_columns[-1][2] + payoff_width - payoff_left
+    legend_height = 0.055
+    for panel, stage, bottom, heading_y, title in [
+        ('a', 'raw', 0.59, 0.96, 'Raw candidates'),
+        ('b', 'S3', 0.09, 0.48, 'S3 outputs'),
     ]:
+        legend_bottom = heading_y - legend_height
+        # Leave the same space for the Thinking titles in both rows.
+        plot_top = legend_bottom - 0.060
         # Separate thinking modes into aligned columns, leaving only four
         # opponent-family rows in each plotting area.
-        for column, (config, mode, left) in enumerate([
-            ('non_thinking', 'OFF', 0.135), ('thinking', 'ON', 0.395)
-        ]):
-            ax = fig.add_axes([left, bottom, 0.235, 0.255])
+        for column, (config, mode, left) in enumerate(payoff_columns):
+            ax = fig.add_axes([left, bottom, payoff_width, plot_top - bottom])
+            shade_payoff_rows(ax, ypos)
             for j, family in enumerate(families):
                 y = ypos[j]
-                if j % 2 == 0:
-                    ax.axhspan(y - 0.5, y + 0.5, color='#F3F5F7', zorder=0)
                 for arm, color, marker, offset in [('accurate', BLUE, 'o', 0.26), ('mismatched', ORANGE, 's', -0.26)]:
                     row = opponents['configs'][config]['summaries'][stage][arm][family]
                     point_interval(ax, row, y + offset, color, marker, 'ci95_exploratory_unadjusted')
             ax.set_yticks(ypos, family_names if column == 0 else [])
             ax.set_ylim(-.6, len(families) - .4)
             fit_axis(ax, payoff_values, include_zero=True)
-            for separator in np.arange(len(families) - 1) + .5:
-                ax.axhline(separator, color='#E1E5E9', linewidth=0.5, zorder=0)
             clean(ax)
+            ax.spines['left'].set_visible(True)
             ax.set_title(f'Thinking {mode}', fontsize=9, pad=3)
-            ax.set_xlabel('Payoff gain per round')
+            ax.set_xlabel('Payoff')
         headings.append(panel_heading(fig, panel, title, 0.03, heading_y))
-        legend_ax = fig.add_axes([0.235, legend_bottom, 0.395, 0.055], frameon=False)
+        legend_ax = fig.add_axes([payoff_left, legend_bottom, payoff_span, legend_height],
+                                 frameon=False)
         legend_ax.set_axis_off()
         legend_specs.append((panel, legend_ax,
             [Line2D([], [], color=BLUE, marker='o', lw=0),
              Line2D([], [], color=ORANGE, marker='s', lw=0)],
             ['Accurate', 'Mismatched'], 2))
-    for panel, metric, bottom, heading_y, title, ylabel in [('c', 'defection_exposure', 0.59, 0.96, 'Unilateral cooperation', 'Late unilateral cooperation (%)'), ('d', 'recovery_rounds', 0.09, 0.48, 'Capped recovery time', 'Capped recovery time (rounds)')]:
-        ax = fig.add_axes([0.70, bottom, 0.275, 0.255])
+    behavior_left, behavior_width = 0.70, 0.275
+    for panel, metric, bottom, heading_y, title, ylabel in [
+        ('c', 'defection_exposure', 0.59, 0.96, 'Unilateral cooperation', 'Late unilateral cooperation (%)'),
+        ('d', 'recovery_rounds', 0.09, 0.48, 'Capped recovery time', 'Capped recovery time (rounds)'),
+    ]:
+        legend_bottom = heading_y - legend_height
+        plot_top = legend_bottom - 0.020
+        ax = fig.add_axes([behavior_left, bottom, behavior_width, plot_top - bottom])
         key = 'controlled/pooled/' + metric
         scale = 100 if metric == 'defection_exposure' else 1
         baseline = behavior['configs']['non_thinking']['summaries'][key]['parent']
@@ -298,11 +312,14 @@ def figure3(opponents, behavior):
         values = interval_values([behavior['configs'][config]['summaries'][key][stage]
                                   for config in ('non_thinking', 'thinking')
                                   for stage in ('parent', 'raw', 'S3')], 'ci95_exploratory') * scale
-        fit_axis(ax, values, axis='y', nonnegative=True, headroom=.32)
+        fit_axis(ax, values, axis='y', nonnegative=True, headroom=.12, nbins=5)
         ax.set_ylabel(ylabel)
         clean(ax, 'y', zero=False)
         headings.append(panel_heading(fig, panel, title, 0.68, heading_y))
-        legend_specs.append((panel, ax,
+        legend_ax = fig.add_axes([behavior_left, legend_bottom, behavior_width, legend_height],
+                                 frameon=False)
+        legend_ax.set_axis_off()
+        legend_specs.append((panel, legend_ax,
             [Line2D([], [], color=DARK, marker='o', lw=1, linestyle='-'),
              Line2D([], [], color=DARK, marker='^', markerfacecolor='white', lw=1, linestyle='--'),
              Line2D([], [], color=DARK, marker='s', markerfacecolor='#A0A0A0', lw=0)],

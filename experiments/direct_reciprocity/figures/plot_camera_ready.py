@@ -16,7 +16,7 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 from matplotlib.ticker import MaxNLocator
 from matplotlib.lines import Line2D
-from .results_plot_style import apply_style, panel_title, panel_legend
+from .results_plot_style import apply_style, panel_title, panel_legend, shade_payoff_rows
 from .results_plot_style import save_figure
 from .plot_data import fit_axis, interval_values, draw_intervals
 import numpy as np
@@ -62,29 +62,31 @@ def condition_legend(ax):
     return panel_legend(ax, handles, list(LABELS), ncol=1)
 
 
-def make_figure3(data, thinking, selection_repeats=None):
-    """Stored selector means and intervals; six parallel descriptive panels."""
+def make_figure3(data, thinking):
+    """Compare both thinking modes within each selector on a common payoff scale."""
     apply_style()
-    fig, axes = plt.subplots(2, 3, figsize=(TEXTWIDTH, 5.10), layout='constrained')
-    fig.get_layout_engine().set(rect=(0, 0, 1, 1), w_pad=.035, h_pad=.065,
-                                wspace=.07, hspace=.14)
-    values_for_limits = interval_values([report['selected'][rule + '/' + arm]['metrics']['default']
-                                        for report in (data, thinking)
-                                        for rule in ('S1', 'S2', 'S3') for arm in ARMS])
-    for row, (mode, values) in enumerate((('Thinking OFF', data), ('Thinking ON', thinking))):
-        for column, rule in enumerate(('S1', 'S2', 'S3')):
-            title = rule + (': validation' if rule == 'S3' else ': training')
-            if selection_repeats is not None:
-                title += f' ({selection_repeats[rule]})'
-            ax = axes[row, column]
-            for i, arm in enumerate(ARMS):
-                dot(ax, values['selected'][rule + '/' + arm]['metrics']['default'],
-                    i, COLORS[i], MARKERS[i])
-            setup(ax)
-            panel_title(ax, chr(97 + row * 3 + column), mode + '\n' + title)
-            condition_legend(ax)
-            fit_axis(ax, values_for_limits, include_zero=True, nbins=3)
-            ax.set_xlabel('Payoff gain\nper round')
+    rules = ('S1', 'S2', 'S3')
+    modes = ('Thinking OFF', 'Thinking ON')
+    fig, axes = plt.subplots(1, len(rules), figsize=(TEXTWIDTH, 2.35),
+                             sharex=True, sharey=True, layout='constrained')
+    fig.get_layout_engine().set(w_pad=.055, h_pad=.055, wspace=.07)
+    rows = []
+    for letter, rule, ax in zip('abc', rules, axes):
+        shade_payoff_rows(ax, range(len(modes)))
+        for y, report in enumerate((data, thinking)):
+            for arm, offset, color, marker in zip(ARMS, (-.16, .16), COLORS, MARKERS):
+                row = report['selected'][f'{rule}/{arm}']['metrics']['default']
+                rows.append(row)
+                dot(ax, row, y + offset, color, marker)
+        ax.set_yticks(range(len(modes)), modes)
+        ax.set_ylim(1.5, -1.25)
+        ax.tick_params(axis='y', left=False)
+        ax.set_axisbelow(True)
+        ax.grid(axis='x', color='#E8E8E8', linewidth=.5)
+        panel_title(ax, letter, rule)
+        condition_legend(ax)
+        ax.set_xlabel('Payoff')
+    fit_axis(axes[0], interval_values(rows), include_zero=True, nbins=4)
     save(fig, 3)
 
 
@@ -155,7 +157,6 @@ def make_figure5(role):
     axes[1].invert_yaxis()
     axes[1].set_ylim(3.5,-1.4)
     axes[1].tick_params(axis='y', length=0)
-    axes[1].axvline(0, color='#444444', ls='--', lw=.7)
     axes[1].grid(axis='x', alpha=.2)
     axes[1].set_xlabel('Paired payoff difference\nper round')
     panel_title(axes[1], 'b', 'S3 selection differences\nThinking OFF, post hoc')
@@ -189,8 +190,7 @@ def main():
     exports.clear()
     for index in args.figures:
         if index == 3:
-            manifest = json.loads((args.off_analysis.parent / 'manifest.json').read_text(encoding='utf-8-sig'))
-            make_figure3(data['off_analysis'], data['on_analysis']['thinking'], manifest['selection_repeats'])
+            make_figure3(data['off_analysis'], data['on_analysis']['thinking'])
         elif index == 4:
             make_figure4(data['off_analysis'])
         else:
