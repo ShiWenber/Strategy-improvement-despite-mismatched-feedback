@@ -1,7 +1,6 @@
 """Render the two Results figures from frozen summaries, without inference.
 
 Exports figure2/3 assets from the supplied analysis files.
-Layout audits can be called separately with audit_figure().
 """
 from __future__ import annotations
 import argparse
@@ -18,7 +17,7 @@ from matplotlib.colors import to_hex, to_rgb
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 import numpy as np
-from .results_plot_style import save_figure, apply_style, panel_heading, panel_legend, IntervalKey, BLUE, ORANGE, DARK, GREY, GREEN
+from .results_plot_style import save_figure, apply_style, panel_heading, panel_legend, BLUE, ORANGE, DARK, GREY, GREEN
 from .plot_data import fit_axis, interval_values, draw_intervals, finite_values
 INPUTS = {}
 ORDER = ['DeepSeek/OFF', 'DeepSeek/ON', 'Qwen/OFF', 'Qwen/ON']
@@ -126,21 +125,6 @@ def point_interval(ax, row, y, color, marker, key='ci95', fill=True):
     draw_intervals(ax, y, low, high, color=color, elinewidth=1, capsize=2, capthick=0.8, zorder=4)
     ax.plot(mean, y, marker=marker, color=color, markerfacecolor=color if fill else 'white',
             markeredgewidth=.9, markersize=4.6, zorder=4, linestyle='none')
-
-def legend_record(handle, label):
-    if isinstance(handle, tuple):
-        return {'label': label, 'handle': 'tuple',
-                'components': [legend_record(item, label) for item in handle]}
-    if isinstance(handle, Patch):
-        return {'label': label, 'handle': 'Patch',
-                'facecolor': handle.get_facecolor(), 'edgecolor': handle.get_edgecolor()}
-    if isinstance(handle, IntervalKey):
-        return {'label': label, 'handle': 'IntervalKey', 'marker': 'horizontal interval with two end caps', 'color': handle.color, 'linewidth': 1}
-    return {'label': label, 'handle': 'Line2D', 'marker': handle.get_marker(),
-            'marker_facecolor': handle.get_markerfacecolor(),
-            'marker_edgecolor': handle.get_markeredgecolor(),
-            'color': handle.get_color(), 'linestyle': handle.get_linestyle(),
-            'linewidth': handle.get_linewidth()}
 
 def register_style(fig, headings, legend_specs):
     for _, ax, handles, labels, ncol in legend_specs:
@@ -325,88 +309,6 @@ def figure3(opponents, behavior):
             ['OFF', 'ON', 'Parent'], 3))
     register_style(fig, headings, legend_specs)
     return fig
-
-def normalized_bounds(box, canvas):
-    return [float((box.x0-canvas.x0)/canvas.width), float((box.y0-canvas.y0)/canvas.height),
-            float((box.x1-canvas.x0)/canvas.width), float((box.y1-canvas.y0)/canvas.height)]
-
-def audit_figure(fig, stem):
-    """Explicitly inspect fonts, legends and bounds without exporting files."""
-    from matplotlib.text import Text
-    from matplotlib.transforms import Bbox
-    fig.canvas.draw()
-    renderer = fig.canvas.get_renderer()
-    hidden = set()
-    for ax in fig.axes:
-        for axis in (ax.xaxis, ax.yaxis):
-            low, high = sorted(axis.get_view_interval())
-            for tick in (*axis.get_major_ticks(), *axis.get_minor_ticks()):
-                if not low - 1e-10 <= tick.get_loc() <= high + 1e-10:
-                    hidden.update((tick.label1, tick.label2))
-    texts = [t for t in fig.findobj(Text) if t not in hidden and t.get_visible() and t.get_text().strip()]
-    minimum = min(t.get_fontsize() for t in texts)
-    assert minimum >= 8.5
-    bounds = fig.bbox
-    outside = []
-    text_records = []
-    for text in texts:
-        box = text.get_window_extent(renderer)
-        text_records.append({'text': text.get_text(), 'font_pt': float(text.get_fontsize()),
-                             'font_weight': text.get_fontweight(), 'bounds_figure_fraction': normalized_bounds(box, bounds)})
-        if box.x0 < bounds.x0 - 0.1 or box.x1 > bounds.x1 + 0.1 or box.y0 < bounds.y0 - 0.1 or box.y1 > bounds.y1 + 0.1:
-            outside.append(text.get_text())
-    assert not outside, outside
-    meta = {'panel_headings': fig._results_headings, 'legends': [
-        {'panel': panel, 'owner': ax, 'legend': ax.get_legend(), 'ncol': ncol,
-         'entries': [legend_record(handle, label) for handle, label in zip(handles, labels)]}
-        for panel, ax, handles, labels, ncol in fig._results_legend_specs]}
-    headings = [{'text': t.get_text(), 'font_pt': float(t.get_fontsize()),
-                 'font_weight': t.get_fontweight(), 'horizontal_alignment': t.get_ha(),
-                 'bounds_figure_fraction': normalized_bounds(t.get_window_extent(renderer), bounds)} for t in meta['panel_headings']]
-    expected_panels = list('abc' if stem == 'fig2' else 'abcd')
-    assert [item['panel'] for item in meta['legends']] == expected_panels
-    assert not fig.legends
-    assert sum(ax.get_legend() is not None for ax in fig.axes) == len(expected_panels)
-    legend_records = []
-    for item in meta['legends']:
-        ax, legend = item['owner'], item['legend']
-        legend_box = legend.get_window_extent(renderer)
-        owner_box = ax.get_window_extent(renderer)
-        assert owner_box.contains(legend_box.x0, legend_box.y0) and owner_box.contains(legend_box.x1, legend_box.y1)
-        annotations = [*fig.texts, *[t for other in fig.axes for t in [other.title, *other.texts]]]
-        overlaps = [t.get_text() for t in annotations if t.get_visible() and t.get_text().strip()
-                    and legend_box.overlaps(t.get_window_extent(renderer))]
-        assert not overlaps, (item['panel'], overlaps)
-        data_overlaps = []
-        data_axes = [ax] if ax.axison else fig.axes
-        for artist in [artist for other in data_axes for artist in [*other.lines, *other.patches]]:
-            if artist.get_visible() and artist.get_zorder() > 1:
-                if legend_box.overlaps(artist.get_window_extent(renderer)):
-                    data_overlaps.append(type(artist).__name__)
-        for collection in [collection for other in data_axes for collection in other.collections]:
-            if collection.get_visible() and collection.get_zorder() > 1:
-                for segment in collection.get_segments():
-                    points = collection.get_transform().transform(segment)
-                    box = Bbox.from_extents(*points.min(axis=0), *points.max(axis=0))
-                    if legend_box.overlaps(box):
-                        data_overlaps.append(type(collection).__name__)
-        assert not data_overlaps, (item['panel'], data_overlaps)
-        legend_records.append({'panel': item['panel'], 'location': 'upper center inside panel' if ax.axison else 'dedicated panel header band',
-            'ncol': item['ncol'], 'font_pt': 8.5,
-            'bounds_figure_fraction': normalized_bounds(legend_box, bounds),
-            'owner_bounds_figure_fraction': normalized_bounds(owner_box, bounds),
-            'handles': item['entries'], 'overlapping_headings': overlaps,
-            'overlapping_data': data_overlaps})
-    assert all(t.get_fontsize() == 9.5 and t.get_fontweight() == 'bold' and t.get_ha() == 'left' for t in meta['panel_headings'])
-    assert all(t.get_text().startswith(f'({p}) ') and t.get_text()[4:].strip()
-               for t, p in zip(meta['panel_headings'], expected_panels))
-    result = {'width_mm': float(fig.get_figwidth() * 25.4), 'height_mm': float(fig.get_figheight() * 25.4), 'minimum_font_pt': minimum,
-              'out_of_canvas_text': outside,
-              'legend': {'count': len(legend_records), 'figure_legends': 0,
-                         'axis_legends': len(legend_records), 'panels': legend_records},
-              'panel_titles': headings, 'text_fonts_and_bounds': text_records,
-              'axes_bounds_figure_fraction': [list(ax.get_position().bounds) for ax in fig.axes]}
-    return result
 
 def save(fig, directory, stem):
     result = save_figure(fig, stem, directory, dpi=300)

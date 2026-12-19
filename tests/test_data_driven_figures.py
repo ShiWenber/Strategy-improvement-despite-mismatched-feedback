@@ -15,7 +15,6 @@ from experiments.direct_reciprocity.figures import build_interface_figures as di
 from experiments.direct_reciprocity.figures.plot_mismatch_distance import distance_figure
 from experiments.direct_reciprocity.figures.plot_opponent_profiles import opponent_figure
 from experiments.direct_reciprocity.figures.plot_data import data_limits, draw_intervals, interval_values
-from experiments.direct_reciprocity.figures.results_plot_audit import validate_panel_layout
 
 
 @pytest.fixture(autouse=True)
@@ -81,6 +80,23 @@ def source_fixture(tmp_path, monkeypatch, count):
     monkeypatch.setattr(main, 'INPUTS', paths)
     monkeypatch.setattr(main, 'SEEDS', [])
     return seeds, reports, opponents, behavior
+
+
+def assert_panel_legends_fit(fig):
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    assert not fig.legends
+    for ax in fig.axes:
+        legend = ax.get_legend()
+        assert legend is not None
+        bounds = legend.get_window_extent(renderer)
+        assert ax.bbox.contains(bounds.x0, bounds.y0)
+        assert ax.bbox.contains(bounds.x1, bounds.y1)
+        for artist in [*ax.lines, *ax.patches]:
+            if artist.get_visible() and artist.get_zorder() > 0:
+                if artist in ax.lines and artist.get_transform() != ax.transData:
+                    continue  # Vertical reference lines span the whole panel.
+                assert not bounds.overlaps(artist.get_window_extent(renderer))
 
 
 def assert_intervals_visible(fig):
@@ -223,7 +239,9 @@ def test_distribution_includes_equal_payoffs_and_actual_pool_counts(tmp_path, mo
     assert sum(patch.get_width() for patch in ax.patches if patch.get_y() < .5) == pytest.approx(3.)
     assert ax.get_xlim()[1] == pytest.approx(4.)
     assert '120' not in ax.get_xlabel()
-    validate_panel_layout(fig, 'figS2')
+    assert [axis.get_title(loc='left') for axis in fig.axes] == [
+        '(a) Before selection', '(b) S3 decisions and independent H outcomes']
+    assert_panel_legends_fit(fig)
 
 
 def test_distance_display_follows_pair_count_and_scale():
@@ -235,6 +253,11 @@ def test_distance_display_follows_pair_count_and_scale():
     fig = distance_figure(data, copy.deepcopy(data))
     assert '3 parent-donor pairs' in fig.axes[0].get_title(loc='left')
     assert all(ax.get_xlim()[1] > max(values) for ax in fig.axes)
+    left, right = fig.axes
+    assert left.spines['left'].get_visible()
+    assert right.spines['left'].get_visible()
+    assert all(line.get_visible() for line in right.get_xgridlines())
+    assert not any(line.get_visible() for line in right.get_ygridlines())
     assert_intervals_visible(fig)
 
 

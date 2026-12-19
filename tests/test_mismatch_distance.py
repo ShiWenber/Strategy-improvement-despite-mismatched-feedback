@@ -1,4 +1,4 @@
-"""Population bootstrap checks for Appendix D.1 and Table VI."""
+"""Parent-donor distance and population bootstrap checks for Appendix D.1 and Table VI."""
 from collections import Counter
 
 import numpy as np
@@ -7,6 +7,34 @@ import pytest
 from experiments.direct_reciprocity import mismatch_distance as distance
 from experiments.direct_reciprocity.records import read_json
 from experiments.direct_reciprocity.workspace import PAPER
+
+
+def test_distance_uses_all_population_members_to_standardize_each_feature():
+    names, _ = distance.feature_names()
+    assert len(set(names)) == 36
+
+    def profile(recovery, exploitation):
+        probes = {}
+        for name in names:
+            probe, metric = name.split(":")
+            probes.setdefault(probe, {"mean": {}})["mean"][metric] = 0.0
+        probes["one_D_TFT"]["mean"]["recovery_time_capped"] = recovery
+        probes["sustained_D"]["mean"]["score"] = exploitation
+        return probes
+
+    regime = {
+        "populations": {
+            10: {"diagnostics": [profile(0, 0), profile(2, 4)]},
+            20: {"diagnostics": [profile(0, 4), profile(2, 4)]},
+        },
+        "contexts": {"s10-rank1": {"seed": 10, "rank": 1, "slot": 0, "donor": 1}},
+    }
+    rows, _, _ = distance.build_distances(regime)
+    pair, = rows
+    # Across all four members the two varying features have SDs 1 and sqrt(3).
+    assert pair["delta_recovery_block"] == pytest.approx(2)
+    assert pair["delta_exploitation_block"] == pytest.approx(4 / np.sqrt(3))
+    assert pair["delta_full"] == pytest.approx(np.sqrt(4 + 16 / 3))
 
 
 @pytest.mark.parametrize("sizes", [[1, 2, 3, 2, 1, 3], [3] * 6])

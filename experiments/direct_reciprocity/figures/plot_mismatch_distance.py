@@ -38,6 +38,8 @@ def distance_figure(off, on):
         axes[1].scatter([center], [position], color=color, marker=marker, s=32, zorder=3)
     axes[1].set(yticks=[0, 1], yticklabels=['Within-population\nreference', 'Parent-donor'], ylim=(-.6, 2.1))
     axes[1].tick_params(axis='y', length=0, pad=5)
+    axes[1].set_axisbelow(True)
+    axes[1].grid(axis='x', color='#E8E8E8', linewidth=.5)
     panel_title(axes[1], 'b', 'Descriptive reference')
     for ax in axes:
         fit_axis(ax, values, nonnegative=True)
